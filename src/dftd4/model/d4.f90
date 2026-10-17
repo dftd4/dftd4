@@ -338,17 +338,16 @@ subroutine weight_references_hessian(self, mol, cn, q, gwvec, gwdcn, gwd2cn, gwd
    integer :: iat, izp, nref, iref
    real(wp) :: zi, gi, zscale, dzscale
 
-   gwvec(:, :, :) = 0.0_wp
-   gwdcn(:, :, :) = 0.0_wp
-   gwd2cn(:, :, :) = 0.0_wp
-   if (present(gwdq)) gwdq(:, :, :) = 0.0_wp
-   if (present(gwd2q)) gwd2q(:, :, :) = 0.0_wp
-   if (present(gwdcnq)) gwdcnq(:, :, :) = 0.0_wp
-
    !$omp parallel do default(none) schedule(runtime) &
    !$omp shared(gwvec, gwdcn, gwd2cn, gwdq, gwd2q, gwdcnq, mol, self, cn, q) &
    !$omp private(iat, izp, nref, iref, zi, gi, zscale, dzscale)
    do iat = 1, mol%nat
+      gwvec(:, iat, :) = 0.0_wp
+      gwdcn(:, iat, :) = 0.0_wp
+      gwd2cn(:, iat, :) = 0.0_wp
+      if (present(gwdq)) gwdq(:, iat, :) = 0.0_wp
+      if (present(gwd2q)) gwd2q(:, iat, :) = 0.0_wp
+      if (present(gwdcnq)) gwdcnq(:, iat, :) = 0.0_wp
       izp = mol%id(iat)
       nref = self%ref(izp)
       zi = self%zeff(izp)
