@@ -21,6 +21,7 @@ module test_model
    use dftd4_model, only : dispersion_model, new_dispersion_model, d4_qmod
    use dftd4_model_d4, only : d4_model, new_d4_model
    use dftd4_model_d4s, only : d4s_model, new_d4s_model
+   use dftd4_model_utils, only : get_cn_weights
    use mctc_env, only : wp
    use mctc_env_testing, only : new_unittest, unittest_type, error_type, &
       & check, test_failed
@@ -1531,12 +1532,28 @@ subroutine test_gw_high_cn(error)
    real(wp), parameter :: cn_grid(3) = [7.3_wp, 8.8_wp, 12.5_wp]
    real(wp), parameter :: q(nat) = [0.05_wp, -0.05_wp]
    real(wp), parameter :: step = 1.0e-6_wp
+   real(wp), parameter :: ref_pair(2) = [0.0_wp, 0.001_wp], cn_u = 12.0_wp, wf_u = 6.0_wp
+   integer, parameter :: ngw_pair(2) = [1, 1]
    integer :: icn, iat, mref
-   real(wp) :: cn(nat)
+   real(wp) :: cn(nat), slope, p, dp, d2p, gwk_u(2), dgwk_u(2), d2gwk_u(2)
    real(wp), allocatable :: gw_val(:, :, :), gwvec(:, :, :), gwdcn(:, :, :), gwdq(:, :, :)
    real(wp), allocatable :: gw_h(:, :, :), gwdcn_h(:, :, :), gwd2cn(:, :, :)
    real(wp), allocatable :: gwr(:, :, :), gwl(:, :, :), dgwr(:, :, :), dgwl(:, :, :)
    real(wp), allocatable :: numdcn(:, :, :), numd2cn(:, :, :)
+
+   ! Exact two-reference check where all unshifted exp(-wf*(c-cref)^2) underflow
+   ! to zero (exp(-864) == 0), verifying weights, derivatives, and sum rules.
+   call get_cn_weights(wf_u, cn_u, ref_pair, ngw_pair, gwk_u, dgwk_u, d2gwk_u)
+   slope = 2.0_wp * wf_u * (ref_pair(2) - ref_pair(1))
+   p = 1.0_wp / (1.0_wp + exp(-slope * (cn_u - 0.5_wp * sum(ref_pair))))
+   dp = slope * p * (1.0_wp - p)
+   d2p = slope * (1.0_wp - 2.0_wp * p) * dp
+   call check(error, maxval(abs(gwk_u - [1.0_wp - p, p])), 0.0_wp, thr=1.0e-12_wp)
+   if (allocated(error)) return
+   call check(error, maxval(abs(dgwk_u - [-dp, dp])), 0.0_wp, thr=1.0e-12_wp)
+   if (allocated(error)) return
+   call check(error, maxval(abs(d2gwk_u - [-d2p, d2p])), 0.0_wp, thr=1.0e-12_wp)
+   if (allocated(error)) return
 
    call new(mol, sym, xyz)
    call new_d4_model(error, d4, mol)

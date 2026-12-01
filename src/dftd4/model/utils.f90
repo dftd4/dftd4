@@ -34,7 +34,8 @@ contains
 !> point `c0` (where `max_arg` is the largest Gaussian exponent) is an exact
 !> identity for the weights and their first and second CN derivatives. At
 !> `c = c0`, the dominant term becomes unity with zero shifted derivatives,
-!> eliminating floating-point underflow, overflow, and catastrophic cancellation.
+!> preventing underflow of the normalization denominator, overflow of its
+!> inverse powers, and dominant-term cancellation in the CN derivatives.
 pure subroutine get_cn_weights(wf_base, cn, cnref, ngw, gwk, dgwk, d2gwk)
 
    !> Base Gaussian weighting factor
