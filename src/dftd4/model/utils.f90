@@ -21,9 +21,161 @@ module dftd4_model_utils
    implicit none
    private
 
-   public :: is_exceptional, weight_cn, zeta, dzeta, trapzd
+   public :: get_cn_weights, is_exceptional, weight_cn, zeta, dzeta, trapzd
 
 contains
+
+
+!> Calculate normalized Gaussian CN reference weights and optionally their
+!> first and second derivatives with respect to the coordination number.
+!>
+!> Multiplying numerator and denominator by
+!> @f$\exp\bigl(-M - a'_{\max}(c - c_0) + w_{\max}(c - c_0)^2\bigr)@f$
+!> around the evaluation point @f$c_0@f$ (where @f$M@f$ is the largest Gaussian
+!> exponent) is an exact identity for @f$g_k@f$, @f$g'_k@f$, and @f$g''_k@f$
+!> that keeps the dominant term equal to unity with zero shifted derivatives,
+!> eliminating floating-point underflow, overflow, and catastrophic cancellation.
+pure subroutine get_cn_weights(wf_base, cn, cnref, ngw, gwk, dgwk, d2gwk)
+
+   !> Base Gaussian weighting factor
+   real(wp), intent(in) :: wf_base
+
+   !> Coordination number of the atom
+   real(wp), intent(in) :: cn
+
+   !> Reference coordination numbers for this species
+   real(wp), intent(in) :: cnref(:)
+
+   !> Number of Gaussian weights per reference system
+   integer, intent(in) :: ngw(:)
+
+   !> Normalized Gaussian weights for each reference system
+   real(wp), intent(out) :: gwk(:)
+
+   !> First derivative of the weights w.r.t. the coordination number
+   real(wp), intent(out), optional :: dgwk(:)
+
+   !> Second derivative of the weights w.r.t. the coordination number
+   real(wp), intent(out), optional :: d2gwk(:)
+
+   integer :: nref, iref, igw
+   logical :: has_term
+   real(wp) :: dcn, dcn2, wf, arg, max_arg, da_max, wf_max
+   real(wp) :: gw, da, expw, expd, expdd, norm, dnorm, d2norm, inv_norm
+   real(wp) :: dg(size(cnref))
+
+   intrinsic :: exp
+
+   nref = size(cnref)
+   gwk(:) = 0.0_wp
+   if (present(dgwk)) dgwk(:) = 0.0_wp
+   if (present(d2gwk)) d2gwk(:) = 0.0_wp
+   if (nref == 0) return
+
+   has_term = .false.
+   max_arg = 0.0_wp
+   da_max = 0.0_wp
+   wf_max = 0.0_wp
+   do iref = 1, nref
+      dcn = cnref(iref) - cn
+      dcn2 = dcn * dcn
+      do igw = 1, ngw(iref)
+         wf = igw * wf_base
+         arg = -wf * dcn2
+         if (.not. has_term .or. arg > max_arg) then
+            has_term = .true.
+            max_arg = arg
+            da_max = 2.0_wp * wf * dcn
+            wf_max = wf
+         end if
+      end do
+   end do
+   if (.not. has_term) return
+
+   if (present(d2gwk)) then
+      norm = 0.0_wp
+      dnorm = 0.0_wp
+      d2norm = 0.0_wp
+      do iref = 1, nref
+         dcn = cnref(iref) - cn
+         dcn2 = dcn * dcn
+         expw = 0.0_wp
+         expd = 0.0_wp
+         expdd = 0.0_wp
+         do igw = 1, ngw(iref)
+            wf = igw * wf_base
+            arg = -wf * dcn2
+            gw = exp(arg - max_arg)
+            da = 2.0_wp * wf * dcn - da_max
+            expw = expw + gw
+            expd = expd + da * gw
+            expdd = expdd + (da * da - 2.0_wp * (wf - wf_max)) * gw
+         end do
+         gwk(iref) = expw
+         dg(iref) = expd
+         d2gwk(iref) = expdd
+         norm = norm + expw
+         dnorm = dnorm + expd
+         d2norm = d2norm + expdd
+      end do
+
+      inv_norm = 1.0_wp / norm
+      do iref = 1, nref
+         gwk(iref) = gwk(iref) * inv_norm
+         dg(iref) = inv_norm * (dg(iref) - gwk(iref) * dnorm)
+         d2gwk(iref) = inv_norm * (d2gwk(iref) - 2.0_wp * dg(iref) * dnorm &
+            & - gwk(iref) * d2norm)
+      end do
+      if (present(dgwk)) dgwk(:nref) = dg(:nref)
+
+   else if (present(dgwk)) then
+      norm = 0.0_wp
+      dnorm = 0.0_wp
+      do iref = 1, nref
+         dcn = cnref(iref) - cn
+         dcn2 = dcn * dcn
+         expw = 0.0_wp
+         expd = 0.0_wp
+         do igw = 1, ngw(iref)
+            wf = igw * wf_base
+            arg = -wf * dcn2
+            gw = exp(arg - max_arg)
+            da = 2.0_wp * wf * dcn - da_max
+            expw = expw + gw
+            expd = expd + da * gw
+         end do
+         gwk(iref) = expw
+         dgwk(iref) = expd
+         norm = norm + expw
+         dnorm = dnorm + expd
+      end do
+
+      inv_norm = 1.0_wp / norm
+      do iref = 1, nref
+         gwk(iref) = gwk(iref) * inv_norm
+         dgwk(iref) = inv_norm * (dgwk(iref) - gwk(iref) * dnorm)
+      end do
+
+   else
+      norm = 0.0_wp
+      do iref = 1, nref
+         dcn = cnref(iref) - cn
+         dcn2 = dcn * dcn
+         expw = 0.0_wp
+         do igw = 1, ngw(iref)
+            wf = igw * wf_base
+            arg = -wf * dcn2
+            expw = expw + exp(arg - max_arg)
+         end do
+         gwk(iref) = expw
+         norm = norm + expw
+      end do
+
+      inv_norm = 1.0_wp / norm
+      gwk(:nref) = gwk(:nref) * inv_norm
+   end if
+
+end subroutine get_cn_weights
 
 
 !> Check whether we are dealing with an exceptional value, NaN or Inf
