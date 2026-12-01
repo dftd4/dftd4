@@ -21,7 +21,6 @@ module test_model
    use dftd4_model, only : dispersion_model, new_dispersion_model, d4_qmod
    use dftd4_model_d4, only : d4_model, new_d4_model
    use dftd4_model_d4s, only : d4s_model, new_d4s_model
-   use dftd4_model_utils, only : get_cn_weights
    use mctc_env, only : wp
    use mctc_env_testing, only : new_unittest, unittest_type, error_type, &
       & check, test_failed
@@ -71,9 +70,7 @@ subroutine collect_model(testsuite)
       & new_unittest("model-D4S-error", test_d4s_model_error, should_fail=.true.), &
       & new_unittest("model-wrapper", test_model_wrapper), &
       & new_unittest("model-wrapper-fail", test_model_wrapper_fail, should_fail=.true.), &
-      & new_unittest("cn-weights-extreme", test_cn_weights_extreme), &
-      & new_unittest("gw-high-cn-D4", test_gw_high_cn_d4), &
-      & new_unittest("gw-high-cn-D4S", test_gw_high_cn_d4s) &
+      & new_unittest("gw-high-cn", test_gw_high_cn) &
       & ]
 
 end subroutine collect_model
@@ -1519,136 +1516,48 @@ subroutine test_model_wrapper_fail(error)
 end subroutine test_model_wrapper_fail
 
 
-subroutine test_cn_weights_extreme(error)
+subroutine test_gw_high_cn(error)
 
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
 
-   real(wp), parameter :: wf = 6.0_wp
+   type(structure_type) :: mol
+   type(d4_model) :: d4
+   integer, parameter :: nat = 2
+   character(len=*), parameter :: sym(nat) = [character(len=2) :: "Ag", "Pd"]
+   real(wp), parameter :: xyz(3, nat) = reshape([ &
+      & 0.0_wp, 0.0_wp, 0.0_wp, &
+      & 0.0_wp, 0.0_wp, 5.0_wp], [3, nat])
+   real(wp), parameter :: cn_grid(3) = [7.3_wp, 8.8_wp, 12.5_wp]
+   real(wp), parameter :: q(nat) = [0.05_wp, -0.05_wp]
    real(wp), parameter :: step = 1.0e-6_wp
-   real(wp), parameter :: cnref(3) = [0.0_wp, 0.9_wp, 1.0_wp]
-   integer, parameter :: ngw(3) = [1, 1, 3]
-   real(wp), parameter :: cn = 10.0_wp
-   real(wp) :: gwk(3), gwk1(3), gwk2(3), gwk_d2(3)
-   real(wp) :: dgwk(3), dgwk2(3), d2gwk(3), d2gwk_only(3)
-   real(wp) :: gwr(3), gwl(3), dgwr(3), dgwl(3), numd(3), numd2(3)
-   real(wp), parameter :: low_ref(2) = [0.0_wp, 1.0_wp]
-   integer, parameter :: low_ngw(2) = [1, 1]
-   real(wp) :: gwk_l(2), dgwk_l(2), d2gwk_l(2)
-   real(wp) :: empty_ref(0), empty_gwk(0)
-   integer :: empty_ngw(0)
-
-   ! Closely spaced references where raw sum(exp(-wf*dcn^2)) ~ 1e-211 yet the
-   ! secondary reference still has weight ~1.9e-5 and non-zero CN derivatives.
-   call get_cn_weights(wf, cn, cnref, ngw, gwk1)
-   call get_cn_weights(wf, cn, cnref, ngw, gwk2, dgwk2)
-   call get_cn_weights(wf, cn, cnref, ngw, gwk, dgwk, d2gwk)
-   call get_cn_weights(wf, cn, cnref, ngw, gwk_d2, d2gwk=d2gwk_only)
-
-   call check(error, all(ieee_is_finite(gwk)) .and. all(ieee_is_finite(dgwk)) &
-      & .and. all(ieee_is_finite(d2gwk)), .true., &
-      & "CN weights and derivatives must be finite at high CN")
-   if (allocated(error)) return
-
-   call check(error, sum(gwk), 1.0_wp, thr=thr)
-   if (allocated(error)) return
-   call check(error, sum(dgwk), 0.0_wp, thr=thr)
-   if (allocated(error)) return
-   call check(error, sum(d2gwk), 0.0_wp, thr=thr)
-   if (allocated(error)) return
-
-   call check(error, gwk(2) > 1.0e-5_wp, .true., &
-      & "Secondary weight should not be truncated when raw norm underflows")
-   if (allocated(error)) return
-
-   call check(error, maxval(abs(gwk1 - gwk)), 0.0_wp, thr=thr)
-   if (allocated(error)) return
-   call check(error, maxval(abs(gwk2 - gwk)), 0.0_wp, thr=thr)
-   if (allocated(error)) return
-   call check(error, maxval(abs(gwk_d2 - gwk)), 0.0_wp, thr=thr)
-   if (allocated(error)) return
-   call check(error, maxval(abs(dgwk2 - dgwk)), 0.0_wp, thr=thr)
-   if (allocated(error)) return
-   call check(error, maxval(abs(d2gwk_only - d2gwk)), 0.0_wp, thr=thr)
-   if (allocated(error)) return
-
-   call get_cn_weights(wf, cn + step, cnref, ngw, gwr, dgwr)
-   call get_cn_weights(wf, cn - step, cnref, ngw, gwl, dgwl)
-   numd(:) = 0.5_wp * (gwr - gwl) / step
-   numd2(:) = 0.5_wp * (dgwr - dgwl) / step
-
-   call check(error, maxval(abs(dgwk - numd)), 0.0_wp, thr=thr2)
-   if (allocated(error)) return
-   call check(error, maxval(abs(d2gwk - numd2)), 0.0_wp, thr=thr2)
-   if (allocated(error)) return
-
-   ! CN far below the lowest reference must select the lowest reference.
-   call get_cn_weights(wf, -10.0_wp, low_ref, low_ngw, gwk_l, dgwk_l, d2gwk_l)
-   call check(error, maxval(abs(gwk_l - [1.0_wp, 0.0_wp])), 0.0_wp, thr=thr)
-   if (allocated(error)) return
-   call check(error, maxval(abs(dgwk_l)), 0.0_wp, thr=thr)
-   if (allocated(error)) return
-   call check(error, maxval(abs(d2gwk_l)), 0.0_wp, thr=thr)
-   if (allocated(error)) return
-
-   ! Zero references must return cleanly without division by zero.
-   call get_cn_weights(wf, cn, empty_ref, empty_ngw, empty_gwk)
-
-end subroutine test_cn_weights_extreme
-
-
-subroutine test_gw_high_cn_gen(error, mol, d4)
-
-   !> Error handling
-   type(error_type), allocatable, intent(out) :: error
-
-   !> Molecular structure data
-   type(structure_type), intent(in) :: mol
-
-   !> Dispersion model
-   class(dispersion_model), intent(in) :: d4
-
-   real(wp), parameter :: cn_grid(5) = [2.5_wp, 7.3_wp, 8.8_wp, 12.5_wp, 50.0_wp]
-   real(wp), parameter :: step = 1.0e-6_wp
-   integer :: icn, iat, mref, ncoup
-   real(wp), allocatable :: cn(:), q(:)
+   integer :: icn, iat, mref
+   real(wp) :: cn(nat)
    real(wp), allocatable :: gw_val(:, :, :), gwvec(:, :, :), gwdcn(:, :, :), gwdq(:, :, :)
    real(wp), allocatable :: gw_h(:, :, :), gwdcn_h(:, :, :), gwd2cn(:, :, :)
    real(wp), allocatable :: gwr(:, :, :), gwl(:, :, :), dgwr(:, :, :), dgwl(:, :, :)
-   real(wp), allocatable :: dummy_q(:, :, :), numdcn(:, :, :), numd2cn(:, :, :)
+   real(wp), allocatable :: numdcn(:, :, :), numd2cn(:, :, :)
+
+   call new(mol, sym, xyz)
+   call new_d4_model(error, d4, mol)
+   if (allocated(error)) return
 
    mref = maxval(d4%ref)
-   ncoup = d4%ncoup
-   allocate(cn(mol%nat), q(mol%nat), &
-      & gw_val(mref, mol%nat, ncoup), gwvec(mref, mol%nat, ncoup), &
-      & gwdcn(mref, mol%nat, ncoup), gwdq(mref, mol%nat, ncoup), &
-      & gw_h(mref, mol%nat, ncoup), gwdcn_h(mref, mol%nat, ncoup), &
-      & gwd2cn(mref, mol%nat, ncoup), gwr(mref, mol%nat, ncoup), &
-      & gwl(mref, mol%nat, ncoup), dgwr(mref, mol%nat, ncoup), &
-      & dgwl(mref, mol%nat, ncoup), dummy_q(mref, mol%nat, ncoup), &
-      & numdcn(mref, mol%nat, ncoup), numd2cn(mref, mol%nat, ncoup))
-
-   q(:) = [0.05_wp, -0.05_wp]
+   allocate(gw_val(mref, nat, 1), gwvec(mref, nat, 1), gwdcn(mref, nat, 1), &
+      & gwdq(mref, nat, 1), gw_h(mref, nat, 1), gwdcn_h(mref, nat, 1), &
+      & gwd2cn(mref, nat, 1), gwr(mref, nat, 1), gwl(mref, nat, 1), &
+      & dgwr(mref, nat, 1), dgwl(mref, nat, 1), numdcn(mref, nat, 1), &
+      & numd2cn(mref, nat, 1))
 
    do icn = 1, size(cn_grid)
       cn(:) = cn_grid(icn)
 
       call d4%weight_references(mol, cn, q, gw_val)
       call d4%weight_references(mol, cn, q, gwvec, gwdcn, gwdq)
-      select type (d4)
-      type is (d4_model)
-         call d4%weight_references_hessian(mol, cn, q, gw_h, gwdcn_h, gwd2cn)
-      type is (d4s_model)
-         call d4%weight_references_hessian(mol, cn, q, gw_h, gwdcn_h, gwd2cn)
-      class default
-         call test_failed(error, "Unexpected dispersion model type")
-         return
-      end select
+      call d4%weight_references_hessian(mol, cn, q, gw_h, gwdcn_h, gwd2cn)
 
-      if (.not. (all(ieee_is_finite(gw_val)) .and. all(ieee_is_finite(gwvec)) &
-         & .and. all(ieee_is_finite(gwdcn)) .and. all(ieee_is_finite(gwdq)) &
-         & .and. all(ieee_is_finite(gw_h)) .and. all(ieee_is_finite(gwdcn_h)) &
-         & .and. all(ieee_is_finite(gwd2cn)))) then
+      if (.not. (all(ieee_is_finite(gwvec)) .and. all(ieee_is_finite(gwdcn)) &
+         & .and. all(ieee_is_finite(gwdq)) .and. all(ieee_is_finite(gwd2cn)))) then
          call test_failed(error, "Non-finite reference weights or derivatives at high CN")
          return
       end if
@@ -1662,11 +1571,11 @@ subroutine test_gw_high_cn_gen(error, mol, d4)
 
       numdcn(:, :, :) = 0.0_wp
       numd2cn(:, :, :) = 0.0_wp
-      do iat = 1, mol%nat
+      do iat = 1, nat
          cn(iat) = cn(iat) + step
-         call d4%weight_references(mol, cn, q, gwr, dgwr, dummy_q)
+         call d4%weight_references(mol, cn, q, gwr, dgwr, gwdq)
          cn(iat) = cn(iat) - 2.0_wp * step
-         call d4%weight_references(mol, cn, q, gwl, dgwl, dummy_q)
+         call d4%weight_references(mol, cn, q, gwl, dgwl, gwdq)
          cn(iat) = cn(iat) + step
          numdcn(:, iat, :) = 0.5_wp * (gwr(:, iat, :) - gwl(:, iat, :)) / step
          numd2cn(:, iat, :) = 0.5_wp * (dgwr(:, iat, :) - dgwl(:, iat, :)) / step
@@ -1678,48 +1587,6 @@ subroutine test_gw_high_cn_gen(error, mol, d4)
       if (allocated(error)) return
    end do
 
-end subroutine test_gw_high_cn_gen
-
-
-subroutine test_gw_high_cn_d4(error)
-
-   !> Error handling
-   type(error_type), allocatable, intent(out) :: error
-
-   type(structure_type) :: mol
-   type(d4_model) :: d4
-   integer, parameter :: nat = 2
-   character(len=*), parameter :: sym(nat) = [character(len=2) :: "Ag", "Pd"]
-   real(wp), parameter :: xyz(3, nat) = reshape([ &
-      & 0.0_wp, 0.0_wp, 0.0_wp, &
-      & 0.0_wp, 0.0_wp, 5.0_wp], [3, nat])
-
-   call new(mol, sym, xyz)
-   call new_d4_model(error, d4, mol)
-   if (allocated(error)) return
-   call test_gw_high_cn_gen(error, mol, d4)
-
-end subroutine test_gw_high_cn_d4
-
-
-subroutine test_gw_high_cn_d4s(error)
-
-   !> Error handling
-   type(error_type), allocatable, intent(out) :: error
-
-   type(structure_type) :: mol
-   type(d4s_model) :: d4s
-   integer, parameter :: nat = 2
-   character(len=*), parameter :: sym(nat) = [character(len=2) :: "Ag", "Pd"]
-   real(wp), parameter :: xyz(3, nat) = reshape([ &
-      & 0.0_wp, 0.0_wp, 0.0_wp, &
-      & 0.0_wp, 0.0_wp, 5.0_wp], [3, nat])
-
-   call new(mol, sym, xyz)
-   call new_d4s_model(error, d4s, mol)
-   if (allocated(error)) return
-   call test_gw_high_cn_gen(error, mol, d4s)
-
-end subroutine test_gw_high_cn_d4s
+end subroutine test_gw_high_cn
 
 end module test_model

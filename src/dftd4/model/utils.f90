@@ -30,10 +30,10 @@ contains
 !> first and second derivatives with respect to the coordination number.
 !>
 !> Multiplying numerator and denominator by
-!> @f$\exp\bigl(-M - a'_{\max}(c - c_0) + w_{\max}(c - c_0)^2\bigr)@f$
-!> around the evaluation point @f$c_0@f$ (where @f$M@f$ is the largest Gaussian
-!> exponent) is an exact identity for @f$g_k@f$, @f$g'_k@f$, and @f$g''_k@f$
-!> that keeps the dominant term equal to unity with zero shifted derivatives,
+!> `exp(-max_arg - da_max*(c - c0) + wf_max*(c - c0)**2)` around the evaluation
+!> point `c0` (where `max_arg` is the largest Gaussian exponent) is an exact
+!> identity for the weights and their first and second CN derivatives. At
+!> `c = c0`, the dominant term becomes unity with zero shifted derivatives,
 !> eliminating floating-point underflow, overflow, and catastrophic cancellation.
 pure subroutine get_cn_weights(wf_base, cn, cnref, ngw, gwk, dgwk, d2gwk)
 
@@ -72,6 +72,7 @@ pure subroutine get_cn_weights(wf_base, cn, cnref, ngw, gwk, dgwk, d2gwk)
    if (present(d2gwk)) d2gwk(:) = 0.0_wp
    if (nref == 0) return
 
+   ! Find the dominant Gaussian exponent and its CN derivatives (da_max, -2*wf_max).
    has_term = .false.
    max_arg = 0.0_wp
    da_max = 0.0_wp
@@ -93,6 +94,7 @@ pure subroutine get_cn_weights(wf_base, cn, cnref, ngw, gwk, dgwk, d2gwk)
    if (.not. has_term) return
 
    if (present(d2gwk)) then
+      ! Accumulate shifted weights in [0, 1] and shifted 1st/2nd CN derivatives.
       norm = 0.0_wp
       dnorm = 0.0_wp
       d2norm = 0.0_wp
@@ -119,6 +121,7 @@ pure subroutine get_cn_weights(wf_base, cn, cnref, ngw, gwk, dgwk, d2gwk)
          d2norm = d2norm + expdd
       end do
 
+      ! Quotient rule using inv_norm <= 1 only to first power (no norm**2/norm**3).
       inv_norm = 1.0_wp / norm
       do iref = 1, nref
          gwk(iref) = gwk(iref) * inv_norm
@@ -129,6 +132,7 @@ pure subroutine get_cn_weights(wf_base, cn, cnref, ngw, gwk, dgwk, d2gwk)
       if (present(dgwk)) dgwk(:nref) = dg(:nref)
 
    else if (present(dgwk)) then
+      ! Accumulate shifted weights and shifted 1st CN derivatives.
       norm = 0.0_wp
       dnorm = 0.0_wp
       do iref = 1, nref
@@ -157,6 +161,7 @@ pure subroutine get_cn_weights(wf_base, cn, cnref, ngw, gwk, dgwk, d2gwk)
       end do
 
    else
+      ! Shifted log-sum-exp weights only.
       norm = 0.0_wp
       do iref = 1, nref
          dcn = cnref(iref) - cn
