@@ -16,12 +16,10 @@
 
 !> Definition of the D4 dispersion model for the evaluation of C6 coefficients.
 module dftd4_model_d4
-   use, intrinsic :: ieee_arithmetic, only : ieee_is_nan
-   use, intrinsic :: iso_fortran_env, only : output_unit, error_unit
    use dftd4_data, only : get_covalent_rad, get_r4r2_val, get_effective_charge, &
       get_electronegativity, get_hardness
    use dftd4_model_type, only : dispersion_model, d4_qmod
-   use dftd4_model_utils, only : dzeta, is_exceptional, trapzd, weight_cn, zeta
+   use dftd4_model_utils, only : dzeta, get_cn_weights, trapzd, zeta
    use dftd4_reference, only : get_nref, set_refalpha_eeq, set_refalpha_eeqbc, &
       & set_refalpha_gfn2, set_refcn, set_refgw, set_refq_eeq, set_refq_eeqbc, &
       & set_refq_gfn2
@@ -263,9 +261,8 @@ subroutine weight_references(self, mol, cn, q, gwvec, gwdcn, gwdq)
    !> derivative of the weighting function w.r.t. the charge scaling
    real(wp), intent(out), optional :: gwdq(:, :, :)
 
-   integer :: iat, izp, iref, igw
-   real(wp) :: norm, dnorm, gw, expw, expd, gwk, dgwk, wf, zi, gi, maxcn
-   real(wp), parameter :: eps_norm = tiny(1.0_wp)**0.5_wp
+   integer :: iat, izp, nref, iref
+   real(wp) :: gwk, zi, gi, zscale
 
    if (present(gwdcn) .and. present(gwdq)) then
       gwvec(:, :, :) = 0.0_wp
@@ -273,62 +270,23 @@ subroutine weight_references(self, mol, cn, q, gwvec, gwdcn, gwdq)
       gwdq(:, :, :) = 0.0_wp
 
       !$omp parallel do default(none) schedule(runtime) &
-      !$omp shared(gwvec, gwdcn, gwdq, mol, self, cn, q) private(iat, izp, iref, &
-      !$omp& igw, norm, dnorm, gw, expw, expd, gwk, dgwk, wf, zi, gi, maxcn)
+      !$omp shared(gwvec, gwdcn, gwdq, mol, self, cn, q) &
+      !$omp private(iat, izp, nref, iref, gwk, zi, gi, zscale)
       do iat = 1, mol%nat
          izp = mol%id(iat)
+         nref = self%ref(izp)
          zi = self%zeff(izp)
          gi = self%eta(izp) * self%gc
-         norm = 0.0_wp
-         dnorm = 0.0_wp
-         do iref = 1, self%ref(izp)
-            do igw = 1, self%ngw(iref, izp)
-               wf = igw * self%wf
-               gw = weight_cn(wf, cn(iat), self%cn(iref, izp))
-               norm = norm + gw
-               dnorm = dnorm + 2*wf * (self%cn(iref, izp) - cn(iat)) * gw
-            end do
-         end do
 
-         if (abs(norm) > eps_norm) then
-            norm = 1.0_wp / norm
-         else
-            norm = 0.0_wp
-         end if
+         call get_cn_weights(self%wf, cn(iat), self%cn(:nref, izp), &
+            & self%ngw(:nref, izp), gwvec(:nref, iat, 1), gwdcn(:nref, iat, 1))
 
-         do iref = 1, self%ref(izp)
-            expw = 0.0_wp
-            expd = 0.0_wp
-            do igw = 1, self%ngw(iref, izp)
-               wf = igw * self%wf
-               gw = weight_cn(wf, cn(iat), self%cn(iref, izp))
-               expw = expw + gw
-               expd = expd + 2*wf * (self%cn(iref, izp) - cn(iat)) * gw
-            end do
-
-            gwk = expw * norm
-            if (is_exceptional(gwk) .or. norm == 0.0_wp) then
-               maxcn = maxval(self%cn(:self%ref(izp), izp))
-               if (abs(maxcn - self%cn(iref, izp)) < 1e-12_wp) then
-                  gwk = 1.0_wp
-               else
-                  gwk = 0.0_wp
-               end if
-            end if
-
-            gwvec(iref, iat, 1) = gwk * zeta(self%ga, gi, self%q(iref, izp)+zi, q(iat)+zi)
+         do iref = 1, nref
+            gwk = gwvec(iref, iat, 1)
+            zscale = zeta(self%ga, gi, self%q(iref, izp)+zi, q(iat)+zi)
+            gwvec(iref, iat, 1) = gwk * zscale
             gwdq(iref, iat, 1) = gwk * dzeta(self%ga, gi, self%q(iref, izp)+zi, q(iat)+zi)
-
-            ! This expression behaves differently for -O0 and -O3 optimization
-            ! levels for tiny norm values. It yields incorrect values for -O0
-            ! due to fp underflow. These tiny values can occur if the CN is very
-            ! far from all reference CNs. To ensure consistent behavior, we set
-            ! the norm to zero above.
-            dgwk = norm * (expd - expw * dnorm * norm)
-            if (is_exceptional(dgwk) .or. norm == 0.0_wp) then
-               dgwk = 0.0_wp
-            end if
-            gwdcn(iref, iat, 1) = dgwk * zeta(self%ga, gi, self%q(iref, izp)+zi, q(iat)+zi)
+            gwdcn(iref, iat, 1) = gwdcn(iref, iat, 1) * zscale
          end do
       end do
 
@@ -338,43 +296,19 @@ subroutine weight_references(self, mol, cn, q, gwvec, gwdcn, gwdq)
 
       !$omp parallel do default(none) schedule(runtime) &
       !$omp shared(gwvec, mol, self, cn, q) &
-      !$omp private(iat, izp, iref, igw, norm, gw, expw, gwk, wf, zi, gi, maxcn)
+      !$omp private(iat, izp, nref, iref, zi, gi)
       do iat = 1, mol%nat
          izp = mol%id(iat)
+         nref = self%ref(izp)
          zi = self%zeff(izp)
          gi = self%eta(izp) * self%gc
-         norm = 0.0_wp
-         do iref = 1, self%ref(izp)
-            do igw = 1, self%ngw(iref, izp)
-               wf = igw * self%wf
-               norm = norm + weight_cn(wf, cn(iat), self%cn(iref, izp))
-            end do
-         end do
 
-         if (abs(norm) > eps_norm) then
-            norm = 1.0_wp / norm
-         else
-            norm = 0.0_wp
-         end if
+         call get_cn_weights(self%wf, cn(iat), self%cn(:nref, izp), &
+            & self%ngw(:nref, izp), gwvec(:nref, iat, 1))
 
-         do iref = 1, self%ref(izp)
-            expw = 0.0_wp
-            do igw = 1, self%ngw(iref, izp)
-               wf = igw * self%wf
-               expw = expw + weight_cn(wf, cn(iat), self%cn(iref, izp))
-            end do
-
-            gwk = expw * norm
-            if (is_exceptional(gwk) .or. norm == 0.0_wp) then
-               maxcn = maxval(self%cn(:self%ref(izp), izp))
-               if (abs(maxcn - self%cn(iref, izp)) < 1e-12_wp) then
-                  gwk = 1.0_wp
-               else
-                  gwk = 0.0_wp
-               end if
-            end if
-
-            gwvec(iref, iat, 1) = gwk * zeta(self%ga, gi, self%q(iref, izp)+zi, q(iat)+zi)
+         do iref = 1, nref
+            gwvec(iref, iat, 1) = gwvec(iref, iat, 1) &
+               & * zeta(self%ga, gi, self%q(iref, izp)+zi, q(iat)+zi)
          end do
       end do
    end if
@@ -400,10 +334,8 @@ subroutine weight_references_hessian(self, mol, cn, q, gwvec, gwdcn, gwd2cn)
    !> Weighting for the atomic reference systems and its CN derivatives
    real(wp), intent(out) :: gwvec(:, :, :), gwdcn(:, :, :), gwd2cn(:, :, :)
 
-   integer :: iat, izp, iref, igw
-   real(wp) :: norm, dnorm, d2norm, gw, expw, expd, expdd
-   real(wp) :: gwk, dgwk, d2gwk, wf, dcn, zi, gi, zscale, maxcn
-   real(wp), parameter :: eps_norm = tiny(1.0_wp)**0.5_wp
+   integer :: iat, izp, nref, iref
+   real(wp) :: zi, gi, zscale
 
    gwvec(:, :, :) = 0.0_wp
    gwdcn(:, :, :) = 0.0_wp
@@ -411,66 +343,22 @@ subroutine weight_references_hessian(self, mol, cn, q, gwvec, gwdcn, gwd2cn)
 
    !$omp parallel do default(none) schedule(runtime) &
    !$omp shared(gwvec, gwdcn, gwd2cn, mol, self, cn, q) &
-   !$omp private(iat, izp, iref, igw, norm, dnorm, d2norm, gw, expw, expd, expdd, &
-   !$omp& gwk, dgwk, d2gwk, wf, dcn, zi, gi, zscale, maxcn)
+   !$omp private(iat, izp, nref, iref, zi, gi, zscale)
    do iat = 1, mol%nat
       izp = mol%id(iat)
+      nref = self%ref(izp)
       zi = self%zeff(izp)
       gi = self%eta(izp) * self%gc
-      norm = 0.0_wp
-      dnorm = 0.0_wp
-      d2norm = 0.0_wp
-      do iref = 1, self%ref(izp)
-         do igw = 1, self%ngw(iref, izp)
-            wf = igw * self%wf
-            dcn = self%cn(iref, izp) - cn(iat)
-            gw = weight_cn(wf, cn(iat), self%cn(iref, izp))
-            norm = norm + gw
-            dnorm = dnorm + 2.0_wp*wf*dcn*gw
-            d2norm = d2norm + (4.0_wp*wf*wf*dcn*dcn - 2.0_wp*wf)*gw
-         end do
-      end do
 
-      if (abs(norm) > eps_norm) then
-         norm = 1.0_wp / norm
-      else
-         norm = 0.0_wp
-      end if
+      call get_cn_weights(self%wf, cn(iat), self%cn(:nref, izp), &
+         & self%ngw(:nref, izp), gwvec(:nref, iat, 1), gwdcn(:nref, iat, 1), &
+         & gwd2cn(:nref, iat, 1))
 
-      do iref = 1, self%ref(izp)
-         expw = 0.0_wp
-         expd = 0.0_wp
-         expdd = 0.0_wp
-         do igw = 1, self%ngw(iref, izp)
-            wf = igw * self%wf
-            dcn = self%cn(iref, izp) - cn(iat)
-            gw = weight_cn(wf, cn(iat), self%cn(iref, izp))
-            expw = expw + gw
-            expd = expd + 2.0_wp*wf*dcn*gw
-            expdd = expdd + (4.0_wp*wf*wf*dcn*dcn - 2.0_wp*wf)*gw
-         end do
-
-         gwk = expw*norm
-         if (is_exceptional(gwk) .or. norm == 0.0_wp) then
-            maxcn = maxval(self%cn(:self%ref(izp), izp))
-            if (abs(maxcn - self%cn(iref, izp)) < 1e-12_wp) then
-               gwk = 1.0_wp
-            else
-               gwk = 0.0_wp
-            end if
-         end if
-
-         dgwk = norm*(expd - expw*dnorm*norm)
-         if (is_exceptional(dgwk) .or. norm == 0.0_wp) dgwk = 0.0_wp
-
-         d2gwk = expdd*norm - 2.0_wp*expd*dnorm*norm**2 &
-            & - expw*d2norm*norm**2 + 2.0_wp*expw*dnorm**2*norm**3
-         if (is_exceptional(d2gwk) .or. norm == 0.0_wp) d2gwk = 0.0_wp
-
+      do iref = 1, nref
          zscale = zeta(self%ga, gi, self%q(iref, izp)+zi, q(iat)+zi)
-         gwvec(iref, iat, 1) = gwk*zscale
-         gwdcn(iref, iat, 1) = dgwk*zscale
-         gwd2cn(iref, iat, 1) = d2gwk*zscale
+         gwvec(iref, iat, 1) = gwvec(iref, iat, 1) * zscale
+         gwdcn(iref, iat, 1) = gwdcn(iref, iat, 1) * zscale
+         gwd2cn(iref, iat, 1) = gwd2cn(iref, iat, 1) * zscale
       end do
    end do
 

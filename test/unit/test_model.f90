@@ -15,14 +15,16 @@
 ! along with dftd4.  If not, see <https://www.gnu.org/licenses/>.
 
 module test_model
+   use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
    use dftd4_cutoff, only : get_lattice_points
    use dftd4_data, only : get_covalent_rad
    use dftd4_model, only : dispersion_model, new_dispersion_model, d4_qmod
    use dftd4_model_d4, only : d4_model, new_d4_model
    use dftd4_model_d4s, only : d4s_model, new_d4s_model
+   use dftd4_model_utils, only : get_cn_weights
    use mctc_env, only : wp
    use mctc_env_testing, only : new_unittest, unittest_type, error_type, &
-      & test_failed
+      & check, test_failed
    use mctc_io_structure, only : new, structure_type
    use mctc_ncoord, only : new_ncoord, ncoord_type, cn_count
    use mstore, only : get_structure
@@ -68,7 +70,8 @@ subroutine collect_model(testsuite)
       & new_unittest("model-D4-error", test_d4_model_error, should_fail=.true.), &
       & new_unittest("model-D4S-error", test_d4s_model_error, should_fail=.true.), &
       & new_unittest("model-wrapper", test_model_wrapper), &
-      & new_unittest("model-wrapper-fail", test_model_wrapper_fail, should_fail=.true.) &
+      & new_unittest("model-wrapper-fail", test_model_wrapper_fail, should_fail=.true.), &
+      & new_unittest("gw-high-cn", test_gw_high_cn) &
       & ]
 
 end subroutine collect_model
@@ -1512,5 +1515,95 @@ subroutine test_model_wrapper_fail(error)
    end if
 
 end subroutine test_model_wrapper_fail
+
+
+subroutine test_gw_high_cn(error)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   type(structure_type) :: mol
+   type(d4_model) :: d4
+   integer, parameter :: nat = 2
+   character(len=*), parameter :: sym(nat) = [character(len=2) :: "Ag", "Pd"]
+   real(wp), parameter :: xyz(3, nat) = reshape([ &
+      & 0.0_wp, 0.0_wp, 0.0_wp, &
+      & 0.0_wp, 0.0_wp, 5.0_wp], [3, nat])
+   real(wp), parameter :: cn_grid(3) = [7.3_wp, 8.8_wp, 12.5_wp]
+   real(wp), parameter :: q(nat) = [0.05_wp, -0.05_wp]
+   real(wp), parameter :: step = 1.0e-6_wp
+   real(wp), parameter :: ref_pair(2) = [0.0_wp, 0.001_wp], cn_u = 12.0_wp, wf_u = 6.0_wp
+   integer, parameter :: ngw_pair(2) = [1, 1]
+   integer :: icn, iat, mref
+   real(wp) :: cn(nat), slope, p, dp, d2p, gwk_u(2), dgwk_u(2), d2gwk_u(2)
+   real(wp), allocatable :: gw_val(:, :, :), gwvec(:, :, :), gwdcn(:, :, :), gwdq(:, :, :)
+   real(wp), allocatable :: gw_h(:, :, :), gwdcn_h(:, :, :), gwd2cn(:, :, :)
+   real(wp), allocatable :: gwr(:, :, :), gwl(:, :, :), dgwr(:, :, :), dgwl(:, :, :)
+   real(wp), allocatable :: numdcn(:, :, :), numd2cn(:, :, :)
+
+   ! Exact two-reference check where all unshifted exp(-wf*(c-cref)^2) underflow
+   ! to zero (exp(-864) == 0), verifying weights, derivatives, and sum rules.
+   call get_cn_weights(wf_u, cn_u, ref_pair, ngw_pair, gwk_u, dgwk_u, d2gwk_u)
+   slope = 2.0_wp * wf_u * (ref_pair(2) - ref_pair(1))
+   p = 1.0_wp / (1.0_wp + exp(-slope * (cn_u - 0.5_wp * sum(ref_pair))))
+   dp = slope * p * (1.0_wp - p)
+   d2p = slope * (1.0_wp - 2.0_wp * p) * dp
+   call check(error, maxval(abs(gwk_u - [1.0_wp - p, p])), 0.0_wp, thr=1.0e-12_wp)
+   if (allocated(error)) return
+   call check(error, maxval(abs(dgwk_u - [-dp, dp])), 0.0_wp, thr=1.0e-12_wp)
+   if (allocated(error)) return
+   call check(error, maxval(abs(d2gwk_u - [-d2p, d2p])), 0.0_wp, thr=1.0e-12_wp)
+   if (allocated(error)) return
+
+   call new(mol, sym, xyz)
+   call new_d4_model(error, d4, mol)
+   if (allocated(error)) return
+
+   mref = maxval(d4%ref)
+   allocate(gw_val(mref, nat, 1), gwvec(mref, nat, 1), gwdcn(mref, nat, 1), &
+      & gwdq(mref, nat, 1), gw_h(mref, nat, 1), gwdcn_h(mref, nat, 1), &
+      & gwd2cn(mref, nat, 1), gwr(mref, nat, 1), gwl(mref, nat, 1), &
+      & dgwr(mref, nat, 1), dgwl(mref, nat, 1), numdcn(mref, nat, 1), &
+      & numd2cn(mref, nat, 1))
+
+   do icn = 1, size(cn_grid)
+      cn(:) = cn_grid(icn)
+
+      call d4%weight_references(mol, cn, q, gw_val)
+      call d4%weight_references(mol, cn, q, gwvec, gwdcn, gwdq)
+      call d4%weight_references_hessian(mol, cn, q, gw_h, gwdcn_h, gwd2cn)
+
+      if (.not. (all(ieee_is_finite(gwvec)) .and. all(ieee_is_finite(gwdcn)) &
+         & .and. all(ieee_is_finite(gwdq)) .and. all(ieee_is_finite(gwd2cn)))) then
+         call test_failed(error, "Non-finite reference weights or derivatives at high CN")
+         return
+      end if
+
+      call check(error, maxval(abs(gw_val - gwvec)), 0.0_wp, thr=thr)
+      if (allocated(error)) return
+      call check(error, maxval(abs(gw_h - gwvec)), 0.0_wp, thr=thr)
+      if (allocated(error)) return
+      call check(error, maxval(abs(gwdcn_h - gwdcn)), 0.0_wp, thr=thr)
+      if (allocated(error)) return
+
+      numdcn(:, :, :) = 0.0_wp
+      numd2cn(:, :, :) = 0.0_wp
+      do iat = 1, nat
+         cn(iat) = cn(iat) + step
+         call d4%weight_references(mol, cn, q, gwr, dgwr, gwdq)
+         cn(iat) = cn(iat) - 2.0_wp * step
+         call d4%weight_references(mol, cn, q, gwl, dgwl, gwdq)
+         cn(iat) = cn(iat) + step
+         numdcn(:, iat, :) = 0.5_wp * (gwr(:, iat, :) - gwl(:, iat, :)) / step
+         numd2cn(:, iat, :) = 0.5_wp * (dgwr(:, iat, :) - dgwl(:, iat, :)) / step
+      end do
+
+      call check(error, maxval(abs(gwdcn - numdcn)), 0.0_wp, thr=thr2)
+      if (allocated(error)) return
+      call check(error, maxval(abs(gwd2cn - numd2cn)), 0.0_wp, thr=thr2)
+      if (allocated(error)) return
+   end do
+
+end subroutine test_gw_high_cn
 
 end module test_model
