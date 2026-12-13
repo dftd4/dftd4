@@ -529,6 +529,28 @@ subroutine get_atm_dispersion(mol, trans, cutoff, width, s9, a1, a2, alp, r4r2, 
 end subroutine get_atm_dispersion
 
 
+!> Distribute the j images of each center cyclically across tasks in small
+!> periodic cells. Each thread reuses its current image list between tasks.
+subroutine get_atm_schedule(nat, ntrans, nsplit, reverse)
+   !$ use omp_lib, only : omp_get_num_threads
+   integer, intent(in) :: nat, ntrans
+   integer, intent(out) :: nsplit
+   logical, intent(out) :: reverse
+
+   integer, parameter :: tasks_per_thread = 8
+   integer :: nthreads
+
+   nthreads = 1
+   !$ nthreads = omp_get_num_threads()
+   ! Process the longest triangular rows first, preserving the serial order.
+   reverse = nthreads > 1
+   nsplit = 1
+   if (nthreads > 1 .and. ntrans > 1) then
+      nsplit = max(1, tasks_per_thread*nthreads/max(1, nat))
+   end if
+end subroutine get_atm_schedule
+
+
 !> Keep the original atom and translation order for both legs of the triple.
 !> Only the i-j pair is partitioned. Every image can still contribute as k.
 pure subroutine get_atm_images(mol, iat, trans, cutoff, width, images, nimg)
@@ -605,6 +627,8 @@ subroutine get_atm_dispersion_energy(mol, trans, cutoff, width, s9, alp, radii, 
    type(work_partition), intent(in), optional :: partition
 
    type(atm_image), allocatable :: images(:)
+   integer :: itask, nsplit, last_iat
+   logical :: reverse
    integer :: iat, jat, kat, izp, jzp, kzp, jtr, ktr, nimg
    real(wp) :: vjk(3), r2jk, rjk
    real(wp) :: c6ij, c6jk, c6ik, triple
@@ -620,7 +644,8 @@ subroutine get_atm_dispersion_energy(mol, trans, cutoff, width, s9, alp, radii, 
 
    !$omp parallel default(none) &
    !$omp shared(mol, trans, c6, s9, radii, alp3, cutoff2, cutoff, width, partition) &
-   !$omp private(iat, jat, kat, izp, jzp, kzp, jtr, ktr, nimg, images, &
+   !$omp private(itask, nsplit, last_iat, reverse, iat, jat, kat, izp, jzp, kzp, &
+   !$omp& jtr, ktr, nimg, images, &
    !$omp& vjk, r2jk, rjk, c6ij, c6jk, c6ik, triple, &
    !$omp& r0ij, r0, r1, r2, r3, r5, rr, fdmp, ang, c9, dE, &
    !$omp& swjk, dswdr, sw) &
@@ -628,11 +653,18 @@ subroutine get_atm_dispersion_energy(mol, trans, cutoff, width, s9, alp, radii, 
    !$omp private(energy_local)
    allocate(images(mol%nat))
    allocate(energy_local(size(energy, 1)), source=0.0_wp)
+   call get_atm_schedule(mol%nat, size(trans, 2), nsplit, reverse)
+   last_iat = 0
    !$omp do schedule(dynamic)
-   do iat = 1, mol%nat
+   do itask = 1, mol%nat*nsplit
+      iat = (itask - 1)/nsplit + 1
+      if (reverse) iat = mol%nat + 1 - iat
+      if (iat /= last_iat) then
+         call get_atm_images(mol, iat, trans, cutoff, width, images, nimg)
+         last_iat = iat
+      end if
       izp = mol%id(iat)
-      call get_atm_images(mol, iat, trans, cutoff, width, images, nimg)
-      do jtr = 1, nimg
+      do jtr = mod(itask - 1, nsplit) + 1, nimg, nsplit
          jat = images(jtr)%atom
          if (.not.owns_pair(partition, iat, jat)) cycle
          jzp = mol%id(jat)
@@ -742,6 +774,8 @@ subroutine get_atm_dispersion_derivs(mol, trans, cutoff, width, s9, alp, radii, 
    type(work_partition), intent(in), optional :: partition
 
    type(atm_image), allocatable :: images(:)
+   integer :: itask, nsplit, last_iat
+   logical :: reverse
    integer :: iat, jat, kat, izp, jzp, kzp, jtr, ktr, nimg, ic
    real(wp) :: vjk(3), r2jk, rjk
    real(wp) :: c6ij, c6jk, c6ik, triple
@@ -764,7 +798,8 @@ subroutine get_atm_dispersion_derivs(mol, trans, cutoff, width, s9, alp, radii, 
    !$omp parallel default(none) &
    !$omp shared(mol, trans, c6, s9, radii, alp, alp3, cutoff2, &
    !$omp& cutoff, width, dc6dcn, dc6dq, partition) &
-   !$omp private(iat, jat, kat, izp, jzp, kzp, jtr, ktr, nimg, images, &
+   !$omp private(itask, nsplit, last_iat, reverse, iat, jat, kat, izp, jzp, kzp, &
+   !$omp& jtr, ktr, nimg, images, &
    !$omp& vjk, r2jk, rjk, c6ij, c6jk, c6ik, triple, &
    !$omp& r0ij, r0, r1, r2, r3, r5, rr, fdmp, dfdmp, ang, dang, &
    !$omp& c9, dE, dE0, dE_third, dGij, dGjk, dGik, ic, swjk, dswjkdr, sw) &
@@ -777,11 +812,18 @@ subroutine get_atm_dispersion_derivs(mol, trans, cutoff, width, s9, alp, radii, 
    allocate(dEdq_local(size(dEdq, 1)), source=0.0_wp)
    allocate(gradient_local(size(gradient, 1), size(gradient, 2)), source=0.0_wp)
    allocate(sigma_local(size(sigma, 1), size(sigma, 2)), source=0.0_wp)
+   call get_atm_schedule(mol%nat, size(trans, 2), nsplit, reverse)
+   last_iat = 0
    !$omp do schedule(dynamic)
-   do iat = 1, mol%nat
+   do itask = 1, mol%nat*nsplit
+      iat = (itask - 1)/nsplit + 1
+      if (reverse) iat = mol%nat + 1 - iat
+      if (iat /= last_iat) then
+         call get_atm_images(mol, iat, trans, cutoff, width, images, nimg)
+         last_iat = iat
+      end if
       izp = mol%id(iat)
-      call get_atm_images(mol, iat, trans, cutoff, width, images, nimg)
-      do jtr = 1, nimg
+      do jtr = mod(itask - 1, nsplit) + 1, nimg, nsplit
          jat = images(jtr)%atom
          if (.not.owns_pair(partition, iat, jat)) cycle
          jzp = mol%id(jat)
