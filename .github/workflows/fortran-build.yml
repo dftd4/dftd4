@@ -99,18 +99,6 @@ jobs:
             compiler: intel
             version: 2021.2.0
 
-          - os: macos-15-intel
-            build: cmake
-            build-type: debug
-            compiler: gnu
-            version: 14
-
-          - os: macos-15-intel
-            build: meson
-            build-type: debug
-            compiler: gnu
-            version: 14
-
     defaults:
       run:
         shell: ${{ matrix.shell || 'bash' }}
@@ -131,8 +119,8 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_V }}
 
-      - name: Link pre-installed GCC and FC (MacOS - ARM)
-        if: ${{ contains(matrix.os, 'macos') && ! contains(matrix.os, '15-intel') && matrix.compiler == 'gnu' }}
+      - name: Link pre-installed GCC and FC (MacOS)
+        if: ${{ contains(matrix.os, 'macos') && matrix.compiler == 'gnu' }}
         run: |
           brew install openblas
           gfortran_path=$( which gfortran-${GCC_V} )
@@ -151,21 +139,6 @@ jobs:
           brew install libffi
           export LDFLAGS="-L$(brew --prefix libffi)/lib"
           export CPPFLAGS="-I$(brew --prefix libffi)/include"
-        env:
-          GCC_V: ${{ env.GCC_V }}
-
-      - name: Install GCC (MacOS - x86_64)
-        if: ${{ contains(matrix.os, 'macos-15-intel') && matrix.compiler == 'gnu' }}
-        run: |
-          brew install gcc@$GCC_V openblas
-
-          ln -sf "$(brew --prefix gcc@${GCC_V})/bin/gfortran-${GCC_V}" /usr/local/bin/gfortran
-          ln -sf "$(brew --prefix gcc@${GCC_V})/bin/gcc-${GCC_V}" /usr/local/bin/gcc
-          ln -sf "$(brew --prefix gcc@${GCC_V})/bin/g++-${GCC_V}" /usr/local/bin/g++
-
-          echo "PKG_CONFIG_PATH=$(brew --prefix openblas)/lib/pkgconfig" >> $GITHUB_ENV
-          echo "LDFLAGS=-L$(brew --prefix openblas)/lib"                 >> $GITHUB_ENV
-          echo "CPPFLAGS=-I$(brew --prefix openblas)/include"            >> $GITHUB_ENV
         env:
           GCC_V: ${{ env.GCC_V }}
 
