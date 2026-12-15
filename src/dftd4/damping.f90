@@ -16,6 +16,7 @@
 
 !> Generic interface to define damping functions for the DFT-D4 model
 module dftd4_damping
+   use, intrinsic :: ieee_arithmetic, only : ieee_value, ieee_quiet_nan
    use dftd4_partition, only : work_partition
    use mctc_env, only : wp
    use mctc_io, only : structure_type
@@ -33,6 +34,10 @@ module dftd4_damping
       generic :: get_dispersion3 => get_dispersion3_impl, get_dispersion3_compat
       procedure(dispersion_interface), deferred :: get_dispersion3_impl
       procedure :: get_dispersion3_compat
+      procedure :: get_dispersion2_hessian
+      procedure :: get_dispersion3_hessian
+      procedure :: has_dispersion3
+      procedure :: supports_hessian
       generic :: get_pairwise_dispersion2 => get_pairwise_dispersion2_impl, get_pairwise_dispersion2_compat
       procedure(pairwise_dispersion_interface), deferred :: get_pairwise_dispersion2_impl
       procedure :: get_pairwise_dispersion2_compat
@@ -126,6 +131,51 @@ module dftd4_damping
    end interface
 
 contains
+
+
+!> Custom implementations default to numerical differentiation.
+pure logical function supports_hessian(self)
+   class(damping_param), intent(in) :: self
+
+   supports_hessian = .false.
+end function supports_hessian
+
+!> Two-body Hessian and response terms for z = (CN, q)
+subroutine get_dispersion2_hessian(self, mol, trans, cutoff, width, r4r2, c6, &
+      & dc6dcn, d2c6dcn2, d2c6dcnij, dc6dq, d2c6dq2, d2c6dqij, &
+      & d2c6dcnq, d2c6dcnqij, hessian, dEdz, dEdrdz, dEdzdz, partition)
+   class(damping_param), intent(in) :: self
+   class(structure_type), intent(in) :: mol
+   real(wp), intent(in) :: trans(:, :), cutoff, width, r4r2(:), c6(:, :)
+   real(wp), intent(in) :: dc6dcn(:, :), d2c6dcn2(:, :), d2c6dcnij(:, :)
+   real(wp), intent(in) :: dc6dq(:, :), d2c6dq2(:, :), d2c6dqij(:, :)
+   real(wp), intent(in) :: d2c6dcnq(:, :), d2c6dcnqij(:, :)
+   real(wp), intent(inout) :: hessian(:, :), dEdz(:), dEdrdz(:, :), dEdzdz(:, :)
+   type(work_partition), intent(in), optional :: partition
+
+   hessian = ieee_value(0.0_wp, ieee_quiet_nan)
+end subroutine get_dispersion2_hessian
+
+!> Three-body Hessian and CN response terms
+subroutine get_dispersion3_hessian(self, mol, trans, cutoff, width, r4r2, c6, &
+      & dc6dcn, d2c6dcn2, d2c6dcnij, hessian, dEdcn, dEdcndr, dEdcndcn, partition)
+   class(damping_param), intent(in) :: self
+   class(structure_type), intent(in) :: mol
+   real(wp), intent(in) :: trans(:, :), cutoff, width, r4r2(:), c6(:, :)
+   real(wp), intent(in) :: dc6dcn(:, :), d2c6dcn2(:, :), d2c6dcnij(:, :)
+   real(wp), intent(inout) :: hessian(:, :), dEdcn(:), dEdcndr(:, :), dEdcndcn(:, :)
+   type(work_partition), intent(in), optional :: partition
+
+   hessian = ieee_value(0.0_wp, ieee_quiet_nan)
+end subroutine get_dispersion3_hessian
+
+!> Keep calling the three-body kernel unless the damping explicitly disables it.
+pure logical function has_dispersion3(self)
+   class(damping_param), intent(in) :: self
+
+   has_dispersion3 = .true.
+end function has_dispersion3
+
 
 !> Evaluation of the dispersion energy expression
 subroutine get_dispersion2_compat(self, mol, trans, cutoff, r4r2, &
