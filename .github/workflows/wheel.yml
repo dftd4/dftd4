@@ -126,7 +126,6 @@ jobs:
         os:
           - ubuntu-latest
           - macos-latest
-          - macos-15-intel
         python: ["39", "310", "311", "312", "313", "314"]
 
     defaults:
@@ -169,7 +168,7 @@ jobs:
         run: python -m cibuildwheel --output-dir . *.tar.gz
         env:
           CIBW_PLAT: ${{ contains(matrix.os, 'macos') && '-Dlapack=openblas' || '' }}
-          CIBW_ARCHS_MACOS: ${{ matrix.os == 'macos-15-intel' && 'x86_64' || 'arm64' }}
+          CIBW_ARCHS_MACOS: arm64
           CIBW_ARCHS_LINUX: x86_64
           CIBW_BUILD: "*${{ matrix.python }}-*"
           # Different package manager on musllinux
