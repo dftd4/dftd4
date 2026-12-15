@@ -21,9 +21,8 @@ module dftd4_disp
    use dftd4_blas, only : d4_gemv, d4_gemm
    use dftd4_cutoff, only : realspace_cutoff, get_lattice_points
    use dftd4_damping, only : damping_param
-   use dftd4_damping_rational, only : rational_damping_param
    use dftd4_data, only : get_covalent_rad
-   use dftd4_model, only : dispersion_model, d4_model, d4s_model
+   use dftd4_model, only : dispersion_model
    use dftd4_ncoord, only : get_coordination_number, add_coordination_number_derivs, &
       & add_coordination_number_hessian
    use dftd4_partition, only : work_partition
@@ -34,8 +33,8 @@ module dftd4_disp
    implicit none
    private
 
-   public :: get_dispersion, get_dispersion2, get_dispersion3_hessian, get_properties, get_pairwise_dispersion
-   public :: get_dispersion2_hessian
+   public :: get_dispersion, get_dispersion2, get_properties, get_pairwise_dispersion
+   public :: get_dispersion2_hessian, get_dispersion3_hessian
 
 
 contains
@@ -72,6 +71,21 @@ subroutine get_dispersion(mol, disp, param, cutoff, energy, gradient, sigma, par
    !> Error on failure; failed calculations return NaN results.
    type(error_type), allocatable, intent(out), optional :: error
 
+   call get_dispersion_impl(mol, disp, param, cutoff, energy, gradient, sigma, partition, error, param%has_dispersion3())
+end subroutine get_dispersion
+
+
+subroutine get_dispersion_impl(mol, disp, param, cutoff, energy, gradient, sigma, partition, error, with_atm)
+   class(structure_type), intent(in) :: mol
+   class(dispersion_model), intent(in) :: disp
+   class(damping_param), intent(in) :: param
+   type(realspace_cutoff), intent(in) :: cutoff
+   real(wp), intent(out) :: energy
+   real(wp), intent(out), contiguous, optional :: gradient(:, :), sigma(:, :)
+   type(work_partition), intent(in), optional :: partition
+   type(error_type), allocatable, intent(out), optional :: error
+   logical, intent(in) :: with_atm
+
    logical :: grad
    integer :: mref
    real(wp), allocatable :: cn(:)
@@ -137,14 +151,17 @@ subroutine get_dispersion(mol, disp, param, cutoff, energy, gradient, sigma, par
       call d4_gemv(dqdL, dEdq, sigma, beta=1.0_wp)
    end if
 
-   q(:) = 0.0_wp
-   call disp%weight_references(mol, cn, q, gwvec, gwdcn, gwdq)
-   call disp%get_atomic_c6(mol, gwvec, gwdcn, gwdq, c6, dc6dcn, dc6dq)
+   if (with_atm) then
+      q(:) = 0.0_wp
+      call disp%weight_references(mol, cn, q, gwvec, gwdcn, gwdq)
+      call disp%get_atomic_c6(mol, gwvec, gwdcn, gwdq, c6, dc6dcn, dc6dq)
 
-   call get_lattice_points(mol%periodic, mol%lattice, cutoff%disp3, lattr)
-   call param%get_dispersion3(mol, lattr, cutoff%disp3, cutoff%width3, &
-      & disp%r4r2, c6, dc6dcn, dc6dq, energies, dEdcn, dEdq, gradient, &
-      & sigma, partition)
+      call get_lattice_points(mol%periodic, mol%lattice, cutoff%disp3, lattr)
+      call param%get_dispersion3(mol, lattr, cutoff%disp3, cutoff%width3, &
+         & disp%r4r2, c6, dc6dcn, dc6dq, energies, dEdcn, dEdq, gradient, &
+         & sigma, partition)
+   end if
+
    if (grad) then
       call get_lattice_points(mol%periodic, mol%lattice, cutoff%cn, lattr)
       call add_coordination_number_derivs(mol, lattr, cutoff%cn, &
@@ -157,7 +174,7 @@ subroutine get_dispersion(mol, disp, param, cutoff, energy, gradient, sigma, par
 
    energy = sum(energies)
 
-end subroutine get_dispersion
+end subroutine get_dispersion_impl
 
 
 !> Wrapper to handle the evaluation of the two-body dispersion contribution
@@ -190,80 +207,7 @@ subroutine get_dispersion2(mol, disp, param, cutoff, energy, gradient, sigma, pa
    !> Error on failure; failed calculations return NaN results.
    type(error_type), allocatable, intent(out), optional :: error
 
-   logical :: grad
-   integer :: mref
-   real(wp), allocatable :: cn(:)
-   real(wp), allocatable :: q(:), dqdr(:, :, :), dqdL(:, :, :)
-   real(wp), allocatable :: gwvec(:, :, :), gwdcn(:, :, :), gwdq(:, :, :)
-   real(wp), allocatable :: c6(:, :), dc6dcn(:, :), dc6dq(:, :)
-   real(wp), allocatable :: dEdcn(:), dEdq(:), energies(:)
-   real(wp), allocatable :: lattr(:, :)
-   type(error_type), allocatable :: local_error
-
-   energy = ieee_value(0.0_wp, ieee_quiet_nan)
-   if (present(gradient)) gradient = ieee_value(0.0_wp, ieee_quiet_nan)
-   if (present(sigma)) sigma = ieee_value(0.0_wp, ieee_quiet_nan)
-
-   mref = maxval(disp%ref)
-   grad = present(gradient).or.present(sigma)
-
-   if (.not. allocated(disp%mchrg)) then
-      if (present(error)) call fatal_error(error, "Not supported for non-self-consistent D4 version")
-      return
-   end if
-
-   allocate(cn(mol%nat))
-   call get_lattice_points(mol%periodic, mol%lattice, cutoff%cn, lattr)
-   call get_coordination_number(mol, lattr, cutoff%cn, disp%rcov, disp%en, cn, error=local_error)
-   if (allocated(local_error)) then
-      if (present(error)) call move_alloc(local_error, error)
-      return
-   end if
-
-   allocate(q(mol%nat))
-   if (grad) allocate(dqdr(3, mol%nat, mol%nat), dqdL(3, 3, mol%nat))
-   call get_charges(disp%mchrg, mol, local_error, q, dqdr, dqdL)
-   if (allocated(local_error)) then
-      if (present(error)) call move_alloc(local_error, error)
-      return
-   end if
-
-   allocate(gwvec(mref, mol%nat, disp%ncoup))
-   if (grad) allocate(gwdcn(mref, mol%nat, disp%ncoup), gwdq(mref, mol%nat, disp%ncoup))
-   call disp%weight_references(mol, cn, q, gwvec, gwdcn, gwdq)
-
-   allocate(c6(mol%nat, mol%nat))
-   if (grad) allocate(dc6dcn(mol%nat, mol%nat), dc6dq(mol%nat, mol%nat))
-   call disp%get_atomic_c6(mol, gwvec, gwdcn, gwdq, c6, dc6dcn, dc6dq)
-
-   allocate(energies(mol%nat))
-   energies(:) = 0.0_wp
-   if (grad) then
-      allocate(dEdcn(mol%nat), dEdq(mol%nat))
-      dEdcn(:) = 0.0_wp
-      dEdq(:) = 0.0_wp
-      gradient(:, :) = 0.0_wp
-      sigma(:, :) = 0.0_wp
-   end if
-
-   call get_lattice_points(mol%periodic, mol%lattice, cutoff%disp2, lattr)
-   call param%get_dispersion2(mol, lattr, cutoff%disp2, cutoff%width2, &
-      & disp%r4r2, c6, dc6dcn, dc6dq, energies, dEdcn, dEdq, gradient, &
-      & sigma, partition)
-   if (grad) then
-      call d4_gemv(dqdr, dEdq, gradient, beta=1.0_wp)
-      call d4_gemv(dqdL, dEdq, sigma, beta=1.0_wp)
-      call get_lattice_points(mol%periodic, mol%lattice, cutoff%cn, lattr)
-      call add_coordination_number_derivs(mol, lattr, cutoff%cn, &
-         & disp%rcov, disp%en, dEdcn, gradient, sigma, error=local_error)
-      if (allocated(local_error)) then
-         if (present(error)) call move_alloc(local_error, error)
-         return
-      end if
-   end if
-
-   energy = sum(energies)
-
+   call get_dispersion_impl(mol, disp, param, cutoff, energy, gradient, sigma, partition, error, .false.)
 end subroutine get_dispersion2
 
 
@@ -275,10 +219,11 @@ subroutine get_dispersion2_hessian(error, mol, disp, param, cutoff, hessian, par
    type(error_type), allocatable, intent(out) :: error
    !> Molecular structure data
    class(structure_type), intent(in) :: mol
-   !> Dispersion model and damping parameters
+   !> Dispersion model
    class(dispersion_model), intent(in) :: disp
+   !> Damping parameters
    class(damping_param), intent(in) :: param
-   !> Real-space cutoffs
+   !> Realspace cutoffs
    type(realspace_cutoff), intent(in) :: cutoff
    !> Cartesian Hessian, shape (3*nat, 3*nat)
    real(wp), intent(out) :: hessian(:, :)
@@ -297,17 +242,16 @@ subroutine get_dispersion2_hessian(error, mol, disp, param, cutoff, hessian, par
    real(wp), allocatable :: d2c6dcnq(:, :), d2c6dcnqij(:, :)
    real(wp), allocatable :: dEdz(:), dEdrdz(:, :), dEdzdz(:, :)
 
-   !$omp parallel do default(none) schedule(static) shared(hessian) private(iat)
-   do iat = 1, size(hessian, 2)
-      hessian(:, iat) = ieee_value(0.0_wp, ieee_quiet_nan)
-   end do
-   !$omp end parallel do
    if (.not. allocated(disp%mchrg)) then
       call fatal_error(error, "Not supported for non-self-consistent D4 version")
       return
    end if
    if (any(mol%periodic) .and. .not. all(mol%periodic)) then
       call fatal_error(error, "Analytical two-body Hessian requires a molecule or a 3D periodic cell")
+      return
+   end if
+   if (.not. disp%supports_hessian() .or. .not. param%supports_hessian()) then
+      call fatal_error(error, "Model or damping does not support analytical Hessians")
       return
    end if
    nat = mol%nat
@@ -325,15 +269,7 @@ subroutine get_dispersion2_hessian(error, mol, disp, param, cutoff, hessian, par
    if (allocated(error)) return
    allocate(gw(mref, nat, disp%ncoup), gwc(mref, nat, disp%ncoup), gwcc(mref, nat, disp%ncoup), &
       & gwq(mref, nat, disp%ncoup), gwqq(mref, nat, disp%ncoup), gwcq(mref, nat, disp%ncoup))
-   select type(disp)
-   type is (d4_model)
-      call disp%weight_references_hessian(mol, cn, q, gw, gwc, gwcc, gwq, gwqq, gwcq)
-   type is (d4s_model)
-      call disp%weight_references_hessian(mol, cn, q, gw, gwc, gwcc, gwq, gwqq, gwcq)
-   class default
-      call fatal_error(error, "Analytical two-body Hessian is only implemented for D4 and D4S models")
-      return
-   end select
+   call disp%weight_references_hessian(mol, cn, q, gw, gwc, gwcc, gwq, gwqq, gwcq)
    allocate(c6(nat, nat), dc6dcn(nat, nat), d2c6dcn2(nat, nat), d2c6dcnij(nat, nat), &
       & dc6dq(nat, nat), d2c6dq2(nat, nat), d2c6dqij(nat, nat), &
       & d2c6dcnq(nat, nat), d2c6dcnqij(nat, nat))
@@ -343,39 +279,32 @@ subroutine get_dispersion2_hessian(error, mol, disp, param, cutoff, hessian, par
 
    allocate(dEdz(2*nat), dEdrdz(ndim, 2*nat), dEdzdz(2*nat, 2*nat))
    call get_lattice_points(mol%periodic, mol%lattice, cutoff%disp2, lattr)
-   select type(param)
-   class is (rational_damping_param)
-      !$omp parallel do default(none) schedule(static) &
-      !$omp shared(nat, hessian, dEdz, dEdrdz, dEdzdz, dzdr, cache) private(iat)
-      do iat = 1, nat
-         hessian(:, 3*iat-2:3*iat) = 0.0_wp
-         dEdz(iat) = 0.0_wp
-         dEdz(nat+iat) = 0.0_wp
-         dEdrdz(:, iat) = 0.0_wp
-         dEdrdz(:, nat+iat) = 0.0_wp
-         dEdzdz(:, iat) = 0.0_wp
-         dEdzdz(:, nat+iat) = 0.0_wp
-         dzdr(:, :, nat+iat) = cache%dqdr(:, :, iat)
-      end do
-      !$omp end parallel do
-      call param%get_dispersion2_hessian(mol, lattr, cutoff%disp2, cutoff%width2, disp%r4r2, &
-         & c6, dc6dcn, d2c6dcn2, d2c6dcnij, dc6dq, d2c6dq2, d2c6dqij, &
-         & d2c6dcnq, d2c6dcnqij, hessian, dEdz, dEdrdz, dEdzdz, partition)
-   class default
-      call fatal_error(error, "Analytical two-body Hessian is only implemented for rational damping")
-      return
-   end select
+   !$omp parallel do default(none) schedule(static) &
+   !$omp shared(nat, hessian, dEdz, dEdrdz, dEdzdz, dzdr, cache) private(iat)
+   do iat = 1, nat
+      hessian(:, 3*iat-2:3*iat) = 0.0_wp
+      dEdz(iat) = 0.0_wp
+      dEdz(nat+iat) = 0.0_wp
+      dEdrdz(:, iat) = 0.0_wp
+      dEdrdz(:, nat+iat) = 0.0_wp
+      dEdzdz(:, iat) = 0.0_wp
+      dEdzdz(:, nat+iat) = 0.0_wp
+      dzdr(:, :, nat+iat) = cache%dqdr(:, :, iat)
+   end do
+   !$omp end parallel do
+   call param%get_dispersion2_hessian(mol, lattr, cutoff%disp2, cutoff%width2, disp%r4r2, &
+      & c6, dc6dcn, d2c6dcn2, d2c6dcnij, dc6dq, d2c6dq2, d2c6dqij, &
+      & d2c6dcnq, d2c6dcnqij, hessian, dEdz, dEdrdz, dEdzdz, partition)
 
    dr(1:ndim, 1:2*nat) => dzdr
    call add_hessian_chain(dr, dEdrdz, dEdzdz, hessian)
    call get_lattice_points(mol%periodic, mol%lattice, cutoff%cn, lattr)
    call add_coordination_number_hessian(mol, lattr, cutoff%cn, disp%rcov, disp%en, &
       & dEdz(:nat), hessian, error)
-   if (.not. allocated(error)) then
-      ! dEdq is held fixed here; its derivatives are included by add_hessian_chain.
-      call add_charge_hessian(disp%mchrg, mol, error, dEdz(nat+1:), hessian, cache)
-   end if
-   if (allocated(error)) hessian = ieee_value(0.0_wp, ieee_quiet_nan)
+   if (allocated(error)) return
+
+   ! dEdq is held fixed here; its derivatives are included by add_hessian_chain.
+   call add_charge_hessian(disp%mchrg, mol, error, dEdz(nat+1:), hessian, cache)
 end subroutine get_dispersion2_hessian
 
 
@@ -415,19 +344,18 @@ subroutine get_dispersion3_hessian(error, mol, disp, param, cutoff, hessian, par
    real(wp), pointer :: dr(:, :)
    real(wp), allocatable :: lattr(:, :)
 
-   select type(param)
-   class is (rational_damping_param)
-      if (abs(param%s9) < epsilon(1.0_wp)) then
-         !$omp parallel do default(none) schedule(static) shared(hessian) private(iat)
-         do iat = 1, size(hessian, 2)
-            hessian(:, iat) = 0.0_wp
-         end do
-         !$omp end parallel do
-         return
-      end if
-   class default
-      continue
-   end select
+   if (.not. param%has_dispersion3()) then
+      !$omp parallel do default(none) schedule(static) shared(hessian) private(iat)
+      do iat = 1, size(hessian, 2)
+         hessian(:, iat) = 0.0_wp
+      end do
+      !$omp end parallel do
+      return
+   end if
+   if (.not. disp%supports_hessian() .or. .not. param%supports_hessian()) then
+      call fatal_error(error, "Model or damping does not support analytical Hessians")
+      return
+   end if
 
    nat = mol%nat
    ndim = 3*nat
@@ -448,19 +376,9 @@ subroutine get_dispersion3_hessian(error, mol, disp, param, cutoff, hessian, par
       & gwd2cn(mref, nat, disp%ncoup))
    allocate(c6(nat, nat), dc6dcn(nat, nat), d2c6dcn2(nat, nat), d2c6dcnij(nat, nat))
 
-   select type(disp)
-   type is (d4_model)
-      call disp%weight_references_hessian(mol, cn, q, gwvec, gwdcn, gwd2cn)
-      call disp%get_atomic_c6_hessian(mol, gwvec, gwdcn, gwd2cn, c6, &
-         & dc6dcn, d2c6dcn2, d2c6dcnij)
-   type is (d4s_model)
-      call disp%weight_references_hessian(mol, cn, q, gwvec, gwdcn, gwd2cn)
-      call disp%get_atomic_c6_hessian(mol, gwvec, gwdcn, gwd2cn, c6, &
-         & dc6dcn, d2c6dcn2, d2c6dcnij)
-   class default
-      call fatal_error(error, "Analytical ATM Hessian is only implemented for D4 and D4S models")
-      return
-   end select
+   call disp%weight_references_hessian(mol, cn, q, gwvec, gwdcn, gwd2cn)
+   call disp%get_atomic_c6_hessian(mol, gwvec, gwdcn, gwd2cn, c6, &
+      & dc6dcn, d2c6dcn2, d2c6dcnij)
 
    allocate(dEdcn(nat), dEdcndr(ndim, nat), dEdcndcn(nat, nat))
    !$omp parallel do default(none) schedule(static) &
@@ -474,15 +392,9 @@ subroutine get_dispersion3_hessian(error, mol, disp, param, cutoff, hessian, par
    !$omp end parallel do
 
    call get_lattice_points(mol%periodic, mol%lattice, cutoff%disp3, lattr)
-   select type(param)
-   class is (rational_damping_param)
-      call param%get_dispersion3_hessian(mol, lattr, cutoff%disp3, cutoff%width3, &
-         & disp%r4r2, c6, dc6dcn, d2c6dcn2, d2c6dcnij, hessian, dEdcn, &
-         & dEdcndr, dEdcndcn, partition)
-   class default
-      call fatal_error(error, "Analytical ATM Hessian is only implemented for rational damping")
-      return
-   end select
+   call param%get_dispersion3_hessian(mol, lattr, cutoff%disp3, cutoff%width3, &
+      & disp%r4r2, c6, dc6dcn, d2c6dcn2, d2c6dcnij, hessian, dEdcn, &
+      & dEdcndr, dEdcndcn, partition)
 
    call get_lattice_points(mol%periodic, mol%lattice, cutoff%cn, lattr)
    call add_coordination_number_hessian(mol, lattr, cutoff%cn, disp%rcov, disp%en, &

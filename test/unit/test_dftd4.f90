@@ -17,7 +17,7 @@
 module test_dftd4
    use, intrinsic :: ieee_arithmetic, only : ieee_is_nan, ieee_is_finite
    use dftd4, only : d4_model, d4_qmod, d4s_model, damping_param, dispersion_model, &
-      & get_dispersion, get_pairwise_dispersion, new_d4_model, new_d4s_model, &
+      & get_dispersion, get_pairwise_dispersion, new_d4_model, new_d4s_model, new_dispersion_model, &
       & new_work_partition, rational_damping_param, realspace_cutoff, &
       & serial_work_partition, work_partition
    use dftd4_disp, only : get_dispersion2, get_dispersion3_hessian
@@ -32,15 +32,11 @@ module test_dftd4
    implicit none
    private
 
-   public :: collect_dftd4
+   public :: collect_dftd4, check_numhess, check_hess_partition
 
    real(wp), parameter :: thr = 100*epsilon(1.0_wp)
    real(wp), parameter :: thr2 = sqrt(epsilon(1.0_wp))
    real(wp), parameter :: smooth_diff_thr = 1.0e-10_wp
-
-   ! An extension selects the fully numerical fallback in get_dispersion_hessian.
-   type, extends(d4_model) :: fallback_d4_model
-   end type fallback_d4_model
 
    ! Make the EEQ matrix singular on just one side of a displacement.
    type, extends(eeq_model) :: failing_eeq_model
@@ -115,7 +111,6 @@ subroutine test_hessian_missing_charge(error)
    type(error_type), allocatable :: stat
    type(structure_type) :: mol
    type(d4_model) :: d4
-   type(fallback_d4_model) :: fallback
    type(rational_damping_param), parameter :: param = rational_damping_param(&
       & s8=0.95948085_wp, a1=0.38574991_wp, a2=4.80688534_wp)
    real(wp), allocatable :: hessian(:, :, :, :)
@@ -126,7 +121,6 @@ subroutine test_hessian_missing_charge(error)
    if (allocated(error)) return
    allocate(hessian(3, mol%nat, 3, mol%nat))
    deallocate(d4%mchrg)
-   fallback%d4_model = d4
 
    call get_dispersion2(mol, d4, param, realspace_cutoff(), energy, error=stat)
    call check(error, allocated(stat), "Missing charge model must return an error")
@@ -135,13 +129,13 @@ subroutine test_hessian_missing_charge(error)
    if (allocated(error)) return
 
    call get_dispersion_hessian(mol, d4, param, realspace_cutoff(), hessian, error=stat)
-   call check(error, allocated(stat), "Hybrid Hessian must propagate the error")
+   call check(error, allocated(stat), "Analytical Hessian must propagate the error")
    if (allocated(error)) return
    call check(error, all(ieee_is_nan(hessian)))
    if (allocated(error)) return
 
-   call get_dispersion_hessian(mol, fallback, param, realspace_cutoff(), hessian, error=stat)
-   call check(error, allocated(stat), "Numerical fallback must propagate the error")
+   call get_dispersion_hessian_numdiff(mol, d4, param, realspace_cutoff(), hessian, error=stat)
+   call check(error, allocated(stat), "Numerical Hessian must propagate the error")
    if (allocated(error)) return
    call check(error, all(ieee_is_nan(hessian)))
    if (allocated(error)) return
@@ -157,7 +151,6 @@ subroutine test_hessian_charge_failure(error)
    type(error_type), allocatable :: stat
    type(structure_type) :: mol
    type(d4_model) :: d4
-   type(fallback_d4_model) :: fallback
    type(failing_eeq_model) :: charge
    type(rational_damping_param), parameter :: param = rational_damping_param(&
       & s8=0.95948085_wp, a1=0.38574991_wp, a2=4.80688534_wp)
@@ -182,17 +175,8 @@ subroutine test_hessian_charge_failure(error)
       charge%direction = real(direction, wp)
       deallocate(d4%mchrg)
       allocate(d4%mchrg, source=charge)
-      fallback%d4_model = d4
       call get_dispersion_hessian_numdiff(mol, d4, param, realspace_cutoff(), hessian, error=stat)
       call check(error, allocated(stat), "Numerical Hessian must propagate EEQ failure")
-      if (allocated(error)) return
-      call check(error, stat%message == "Bunch-Kaufman factorization failed.")
-      if (allocated(error)) return
-      call check(error, all(ieee_is_nan(hessian)))
-      if (allocated(error)) return
-
-      call get_dispersion_hessian(mol, fallback, param, realspace_cutoff(), hessian, error=stat)
-      call check(error, allocated(stat), "Numerical fallback must propagate EEQ failure")
       if (allocated(error)) return
       call check(error, stat%message == "Bunch-Kaufman factorization failed.")
       if (allocated(error)) return
@@ -224,12 +208,6 @@ subroutine test_hessian_charge_failure(error)
    call check(error, all(ieee_is_finite(hessian)))
    if (allocated(error)) return
    call get_dispersion_hessian(mol, d4, param, realspace_cutoff(), reference)
-   call check(error, maxval(abs(hessian - reference)), 0.0_wp, thr=thr2)
-   if (allocated(error)) return
-   fallback%d4_model = d4
-   call get_dispersion_hessian(mol, fallback, param, realspace_cutoff(), reference, error=stat)
-   call check(error, .not. allocated(stat))
-   if (allocated(error)) return
    call check(error, maxval(abs(hessian - reference)), 0.0_wp, thr=thr2)
 end subroutine test_hessian_charge_failure
 
@@ -383,69 +361,7 @@ subroutine test_numsigma(error, mol, d4, param, cutoff)
 end subroutine test_numsigma
 
 
-subroutine test_numhess3(error, mol, d4, param, cutoff)
-
-   !> Error handling
-   type(error_type), allocatable, intent(out) :: error
-
-   !> Molecular structure data
-   type(structure_type), intent(inout) :: mol
-
-   !> Dispersion model
-   class(dispersion_model), intent(in) :: d4
-
-   !> Damping parameters
-   class(damping_param), intent(in) :: param
-
-   !> Realspace cutoffs
-   type(realspace_cutoff), intent(in) :: cutoff
-
-   integer :: iat, jat, ic, jc, ii, jj, ndim
-   real(wp) :: energy, sigma(3, 3), maxdiff
-   real(wp), allocatable :: hessian(:, :), numhess(:, :), gr(:, :), gl(:, :)
-   real(wp), parameter :: step = 1.0e-5_wp
-   real(wp), parameter :: hess_thr = 2.0e-7_wp
-
-   ndim = 3*mol%nat
-   allocate(hessian(ndim, ndim), numhess(ndim, ndim))
-   allocate(gr(3, mol%nat), gl(3, mol%nat))
-
-   call get_dispersion3_hessian(error, mol, d4, param, cutoff, hessian)
-   if (allocated(error)) return
-
-   do jat = 1, mol%nat
-      do jc = 1, 3
-         jj = 3*(jat - 1) + jc
-         mol%xyz(jc, jat) = mol%xyz(jc, jat) + step
-         call get_dispersion(mol, d4, param, cutoff, energy, gr, sigma)
-         mol%xyz(jc, jat) = mol%xyz(jc, jat) - 2*step
-         call get_dispersion(mol, d4, param, cutoff, energy, gl, sigma)
-         mol%xyz(jc, jat) = mol%xyz(jc, jat) + step
-
-         do iat = 1, mol%nat
-            do ic = 1, 3
-               ii = 3*(iat - 1) + ic
-               numhess(ii, jj) = 0.5_wp*(gr(ic, iat) - gl(ic, iat))/step
-            end do
-         end do
-      end do
-   end do
-
-   maxdiff = maxval(abs(hessian - numhess))
-   if (maxdiff > hess_thr) then
-      call test_failed(error, "Analytical ATM Hessian does not match numerical gradient derivative")
-      print '("max |H-Hnum| = ", es21.14)', maxdiff
-      return
-   end if
-
-   if (maxval(abs(hessian - transpose(hessian))) > hess_thr) then
-      call test_failed(error, "Analytical ATM Hessian is not symmetric")
-   end if
-
-end subroutine test_numhess3
-
-
-subroutine test_hess3_partition(error, mol, d4, param, cutoff)
+subroutine check_numhess(error, mol, name, param, cutoff, qmod)
 
    !> Error handling
    type(error_type), allocatable, intent(out) :: error
@@ -454,7 +370,7 @@ subroutine test_hess3_partition(error, mol, d4, param, cutoff)
    type(structure_type), intent(in) :: mol
 
    !> Dispersion model
-   class(dispersion_model), intent(in) :: d4
+   character(len=*), intent(in) :: name
 
    !> Damping parameters
    class(damping_param), intent(in) :: param
@@ -462,38 +378,71 @@ subroutine test_hess3_partition(error, mol, d4, param, cutoff)
    !> Realspace cutoffs
    type(realspace_cutoff), intent(in) :: cutoff
 
-   integer, parameter :: nparts = 3
-   integer :: ndim, part
+   integer, intent(in), optional :: qmod
+   class(dispersion_model), allocatable :: model
+   real(wp) :: hess(3, mol%nat, 3, mol%nat), numeric(3, mol%nat, 3, mol%nat)
+   real(wp) :: mat(3*mol%nat, 3*mol%nat)
+
+   call new_dispersion_model(error, model, mol, name, qmod=qmod)
+   if (allocated(error)) return
+   call get_dispersion_hessian(mol, model, param, cutoff, hess, error=error)
+   if (allocated(error)) return
+   call get_dispersion_hessian_numdiff(mol, model, param, cutoff, numeric, error=error, step=1.0e-5_wp)
+   if (allocated(error)) return
+   call check(error, all(abs(hess-numeric) <= 2.0e-8_wp), name//" Hessian differs from numerical reference")
+   if (allocated(error)) return
+   mat = reshape(hess, shape(mat))
+   call check(error, all(abs(mat-transpose(mat)) <= 1.0e-12_wp), name//" Hessian is not symmetric")
+   if (allocated(error)) return
+   call check(error, all(abs(sum(hess, dim=4)) <= 1.0e-11_wp), name//" Hessian violates translation invariance")
+end subroutine check_numhess
+
+
+subroutine check_hess_partition(error, mol, param, cutoff, evaluate, nparts)
+
+   !> Error handling
+   type(error_type), allocatable, intent(out) :: error
+
+   !> Molecular structure data
+   type(structure_type), intent(in) :: mol
+
+   !> Damping parameters
+   class(damping_param), intent(in) :: param
+
+   !> Realspace cutoffs
+   type(realspace_cutoff), intent(in) :: cutoff
+
+   procedure(get_dispersion3_hessian) :: evaluate
+   integer, intent(in) :: nparts
+
+   type(d4_model) :: d4
+   integer :: part
    type(work_partition) :: partition
-   real(wp), allocatable :: hessian(:, :), part_hessian(:, :), partitioned_hessian(:, :)
+   real(wp) :: hess(3*mol%nat, 3*mol%nat), block(3*mol%nat, 3*mol%nat), total(3*mol%nat, 3*mol%nat)
 
-   ndim = 3*mol%nat
-   allocate(hessian(ndim, ndim), part_hessian(ndim, ndim), &
-      & partitioned_hessian(ndim, ndim))
-
-   call get_dispersion3_hessian(error, mol, d4, param, cutoff, hessian)
+   call new_d4_model(error, d4, mol)
    if (allocated(error)) return
-   call get_dispersion3_hessian(error, mol, d4, param, cutoff, part_hessian, serial_work_partition)
+   call evaluate(error, mol, d4, param, cutoff, hess)
    if (allocated(error)) return
-   if (maxval(abs(part_hessian - hessian)) > thr2) then
-      call test_failed(error, "Serial ATM Hessian partition does not match")
-      return
-   end if
+   call evaluate(error, mol, d4, param, cutoff, block, serial_work_partition)
+   if (allocated(error)) return
+   call check(error, all(abs(block-hess) <= 1.0e-12_wp), "Serial partition mismatch")
+   if (allocated(error)) return
 
-   partitioned_hessian(:, :) = 0.0_wp
+   total = 0.0_wp
    do part = 0, nparts - 1
       call new_work_partition(error, partition, part, nparts)
       if (allocated(error)) return
-      call get_dispersion3_hessian(error, mol, d4, param, cutoff, part_hessian, partition)
+      call evaluate(error, mol, d4, param, cutoff, block, partition)
       if (allocated(error)) return
-      partitioned_hessian = partitioned_hessian + part_hessian
+      if (part >= mol%nat*(mol%nat+1)/2) then
+         call check(error, all(abs(block) <= 1.0e-14_wp), "Nonzero empty partition")
+         if (allocated(error)) return
+      end if
+      total = total + block
    end do
-
-   if (maxval(abs(partitioned_hessian - hessian)) > thr2) then
-      call test_failed(error, "Partitioned ATM Hessian does not match")
-   end if
-
-end subroutine test_hess3_partition
+   call check(error, all(abs(total-hess) <= 1.0e-12_wp), "Partition sum mismatch")
+end subroutine check_hess_partition
 
 
 subroutine test_atm_hessian(error)
@@ -502,8 +451,6 @@ subroutine test_atm_hessian(error)
    type(error_type), allocatable, intent(out) :: error
 
    type(structure_type) :: mol
-   type(d4_model) :: d4
-   type(d4s_model) :: d4s
    type(rational_damping_param), parameter :: param = rational_damping_param(&
       & s6=0.0_wp, s8=0.0_wp, s9=1.0_wp, alp=16.0_wp, &
       & a1=0.38574991_wp, a2=4.80688534_wp)
@@ -511,35 +458,22 @@ subroutine test_atm_hessian(error)
 
    call get_structure(mol, "MB16-43", "01")
    cutoff = realspace_cutoff()
-
-   call new_d4_model(error, d4, mol)
+   call check_numhess(error, mol, "D4", param, cutoff)
    if (allocated(error)) return
-   call test_numhess3(error, mol, d4, param, cutoff)
+   call check_numhess(error, mol, "D4S", param, cutoff)
    if (allocated(error)) return
-   call test_hess3_partition(error, mol, d4, param, cutoff)
+   call check_hess_partition(error, mol, param, cutoff, get_dispersion3_hessian, 3)
    if (allocated(error)) return
 
    cutoff = realspace_cutoff(disp3=8.0_wp, width3=4.0_wp)
-   call test_numhess3(error, mol, d4, param, cutoff)
-   if (allocated(error)) return
-
-   call new_d4s_model(error, d4s, mol)
-   if (allocated(error)) return
-   cutoff = realspace_cutoff()
-   call test_numhess3(error, mol, d4s, param, cutoff)
+   call check_numhess(error, mol, "D4", param, cutoff)
    if (allocated(error)) return
 
    call get_structure(mol, "X23", "ammonia")
-   call new_d4_model(error, d4, mol)
-   if (allocated(error)) return
    cutoff = realspace_cutoff(cn=30.0_wp, disp3=15.0_wp)
-   call test_numhess3(error, mol, d4, param, cutoff)
+   call check_numhess(error, mol, "D4", param, cutoff)
    if (allocated(error)) return
-
-   call new_d4s_model(error, d4s, mol)
-   if (allocated(error)) return
-   call test_numhess3(error, mol, d4s, param, cutoff)
-
+   call check_numhess(error, mol, "D4S", param, cutoff)
 end subroutine test_atm_hessian
 
 

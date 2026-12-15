@@ -50,6 +50,8 @@ module dftd4_damping_rational
 
       !> Evaluate ATM three-body contribution to the Hessian
       procedure :: get_dispersion3_hessian
+      procedure :: has_dispersion3
+      procedure :: supports_hessian
 
       !> Evaluate pairwise representation of additive dispersion energy
       procedure :: get_pairwise_dispersion2_impl => get_pairwise_dispersion2
@@ -63,6 +65,21 @@ module dftd4_damping_rational
 
 
 contains
+
+
+pure logical function supports_hessian(self)
+   class(rational_damping_param), intent(in) :: self
+   type(rational_damping_param) :: base
+
+   supports_hessian = same_type_as(self, base)
+end function supports_hessian
+
+
+pure logical function has_dispersion3(self)
+   class(rational_damping_param), intent(in) :: self
+
+   has_dispersion3 = abs(self%s9) >= epsilon(1.0_wp)
+end function has_dispersion3
 
 
 !> Evaluation of the dispersion energy expression
@@ -754,7 +771,7 @@ subroutine get_pairwise_dispersion3(self, mol, trans, cutoff, width, r4r2, c6, e
    ! Set to 0 explicitly as the shared variants are potentially non-zero (inout)
    real(wp), allocatable :: energy_local(:, :)
 
-   if (abs(self%s9) < epsilon(1.0_wp)) return
+   if (.not. self%has_dispersion3()) return
    cutoff2 = cutoff*cutoff
    alp3 = self%alp / 3.0_wp
 

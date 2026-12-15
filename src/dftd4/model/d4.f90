@@ -49,7 +49,7 @@ module dftd4_model_d4
 
       !> Generate weights and second CN derivatives for analytical Hessians
       procedure :: weight_references_hessian
-
+      procedure :: supports_hessian
 
       !> Evaluate atomic polarizabilities
       procedure :: get_polarizabilities
@@ -67,6 +67,14 @@ module dftd4_model_d4
    real(wp), parameter :: wf_default = 6.0_wp
 
 contains
+
+
+pure logical function supports_hessian(self)
+   class(d4_model), intent(in) :: self
+   type(d4_model) :: base
+
+   supports_hessian = same_type_as(self, base)
+end function supports_hessian
 
 
 !> Create new D4 dispersion model from molecular structure input

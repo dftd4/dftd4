@@ -19,9 +19,8 @@ module dftd4_numdiff
    use, intrinsic :: ieee_arithmetic, only : ieee_value, ieee_quiet_nan
    use dftd4_cutoff, only : realspace_cutoff
    use dftd4_damping, only : damping_param
-   use dftd4_damping_rational, only : rational_damping_param
    use dftd4_disp, only : get_dispersion, get_dispersion2_hessian, get_dispersion3_hessian
-   use dftd4_model, only : dispersion_model, d4_model, d4s_model
+   use dftd4_model, only : dispersion_model
    use dftd4_partition, only : work_partition
    use mctc_env, only : error_type, fatal_error, wp
    use mctc_io, only : structure_type
@@ -34,38 +33,39 @@ module dftd4_numdiff
 contains
 
 
-!> Dispersion Hessian: analytic D4/D4S rational damping, numerical fallback otherwise.
+!> Analytical dispersion Hessian for molecules and 3D cells.
+!> Use numerical differentiation for partial periodicity and models without analytical support.
+!> On failure the Hessian is set to NaN even if the caller omits error.
 subroutine get_dispersion_hessian(mol, disp, param, cutoff, hessian, partition, error)
    !DEC$ ATTRIBUTES DLLEXPORT :: get_dispersion_hessian
+
+   !> Molecular structure data
    class(structure_type), intent(in) :: mol
+
+   !> Dispersion model
    class(dispersion_model), intent(in) :: disp
+
+   !> Damping parameters
    class(damping_param), intent(in) :: param
+
+   !> Realspace cutoffs
    type(realspace_cutoff), intent(in) :: cutoff
+
+   !> Dispersion Hessian
    real(wp), intent(out) :: hessian(:, :, :, :)
+
+   !> Work partition of the interaction loops, defaults to the complete work
    type(work_partition), intent(in), optional :: partition
+
+   !> Error on failure; the entire Hessian is set to NaN on failure.
    type(error_type), allocatable, intent(out), optional :: error
 
-   logical :: analytic
    integer :: ndim, iat, jat, ic, jc
    real(wp), allocatable :: hess2(:, :), hess3(:, :)
    type(error_type), allocatable :: local_error
 
-   analytic = .false.
-   select type(param)
-   class is (rational_damping_param)
-      select type(disp)
-      type is (d4_model)
-         analytic = .true.
-      type is (d4s_model)
-         analytic = .true.
-      class default
-         continue
-      end select
-   class default
-      continue
-   end select
-   analytic = analytic .and. (all(mol%periodic) .or. .not. any(mol%periodic))
-   if (.not. analytic) then
+   if ((any(mol%periodic) .and. .not. all(mol%periodic)) .or. &
+      & .not. disp%supports_hessian() .or. .not. param%supports_hessian()) then
       call get_dispersion_hessian_numdiff(mol, disp, param, cutoff, hessian, partition, error)
       return
    end if
@@ -100,26 +100,12 @@ end subroutine get_dispersion_hessian
 !> Independent central difference of the full dispersion gradient.
 subroutine get_dispersion_hessian_numdiff(mol, disp, param, cutoff, hessian, partition, error, step)
    !DEC$ ATTRIBUTES DLLEXPORT :: get_dispersion_hessian_numdiff
-
-   !> Molecular structure data
    class(structure_type), intent(in) :: mol
-
-   !> Dispersion model
    class(dispersion_model), intent(in) :: disp
-
-   !> Damping parameters
    class(damping_param), intent(in) :: param
-
-   !> Realspace cutoffs
    type(realspace_cutoff), intent(in) :: cutoff
-
-   !> Dispersion Hessian
    real(wp), intent(out) :: hessian(:, :, :, :)
-
-   !> Work partition of the interaction loops, defaults to the complete work
    type(work_partition), intent(in), optional :: partition
-
-   !> Error on failure; the entire Hessian is set to NaN on failure.
    type(error_type), allocatable, intent(out), optional :: error
 
    !> Displacement in bohr (default 1e-4)

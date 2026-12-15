@@ -16,6 +16,7 @@
 
 !> Definition of the abstract base dispersion model for the evaluation of C6 coefficients.
 module dftd4_model_type
+   use, intrinsic :: ieee_arithmetic, only : ieee_value, ieee_quiet_nan
    use mctc_env, only : wp
    use mctc_io, only : structure_type
    use multicharge, only : mchrg_model_type
@@ -77,6 +78,10 @@ module dftd4_model_type
 
       !> Generate weights for all reference systems
       procedure(weight_references), deferred :: weight_references
+
+      !> Generate reference weights and their second CN and charge derivatives
+      procedure :: weight_references_hessian
+      procedure :: supports_hessian
 
       !> Evaluate C6 coefficient
       procedure(get_atomic_c6), deferred :: get_atomic_c6
@@ -177,6 +182,29 @@ module dftd4_model_type
    !DEC$ ATTRIBUTES DLLEXPORT :: d4_qmod
 
 contains
+
+
+!> Custom implementations default to numerical differentiation.
+pure logical function supports_hessian(self)
+   class(dispersion_model), intent(in) :: self
+
+   supports_hessian = .false.
+end function supports_hessian
+
+subroutine weight_references_hessian(self, mol, cn, q, gwvec, gwdcn, gwd2cn, gwdq, gwd2q, gwdcnq)
+   class(dispersion_model), intent(in) :: self
+   class(structure_type), intent(in) :: mol
+   real(wp), intent(in) :: cn(:), q(:)
+   real(wp), intent(out) :: gwvec(:, :, :), gwdcn(:, :, :), gwd2cn(:, :, :)
+   real(wp), intent(out), optional :: gwdq(:, :, :), gwd2q(:, :, :), gwdcnq(:, :, :)
+   real(wp) :: nan
+
+   call self%weight_references(mol, cn, q, gwvec, gwdcn, gwdq)
+   nan = ieee_value(0.0_wp, ieee_quiet_nan)
+   gwd2cn = nan
+   if (present(gwd2q)) gwd2q = nan
+   if (present(gwdcnq)) gwdcnq = nan
+end subroutine weight_references_hessian
 
 
 !> Calculate C6 coefficients and their first and second CN/charge derivatives.
