@@ -17,11 +17,11 @@
 module test_periodic
    use dftd4, only : d4_model, d4s_model, damping_param, dispersion_model, &
       & get_dispersion, new_d4_model, new_d4s_model, rational_damping_param, &
-      & realspace_cutoff
+      & realspace_cutoff, work_partition, new_work_partition
    use mctc_env, only : wp
    use mctc_env_testing, only : new_unittest, unittest_type, error_type, check, &
       & test_failed
-   use mctc_io, only : structure_type
+   use mctc_io, only : structure_type, new
    use mstore, only : get_structure
    implicit none
    private
@@ -45,6 +45,7 @@ subroutine collect_periodic(testsuite)
    type(unittest_type), allocatable, intent(out) :: testsuite(:)
 
    testsuite = [ &
+      & new_unittest("ATM images", test_atm_images), &
       & new_unittest("PBE-D4", test_pbed4_acetic), &
       & new_unittest("PBE-D4S", test_pbed4s_acetic), &
       & new_unittest("BLYP-D4", test_blypd4_adaman), &
@@ -58,6 +59,49 @@ subroutine collect_periodic(testsuite)
       & ]
 
 end subroutine collect_periodic
+
+
+!> Two collinear triples per cell with sides 2, 4 and 6 bohr. Both images
+!> of the same atom must be included, also across work partitions.
+subroutine test_atm_images(error)
+   type(error_type), allocatable, intent(out) :: error
+   type(structure_type) :: mol
+   type(work_partition) :: partition
+   type(rational_damping_param), parameter :: param = &
+      & rational_damping_param(s8=0.0_wp, a1=0.0_wp, a2=0.0_wp)
+   real(wp), parameter :: ref = -4.0_wp / (2.0_wp * 4.0_wp * 6.0_wp)**3
+   real(wp), parameter :: c6(2, 2) = 1.0_wp, dc6(2, 2) = 0.0_wp
+   real(wp) :: xyz(3, 2), trans(3, 3), energy(2), gradient(3, 2), sigma(3, 3), cn(2), q(2)
+   integer :: part
+
+   xyz = 0.0_wp
+   xyz(1, 2) = 2.0_wp
+   call new(mol, [1, 1], xyz)
+   trans = 0.0_wp
+   trans(1, :) = [0.0_wp, 6.0_wp, -6.0_wp]
+
+   energy = 0.0_wp
+   call param%get_dispersion3(mol, trans, 6.0_wp, 0.0_wp, [1.0_wp], c6, energy=energy)
+   call check(error, sum(energy), ref, thr=thr)
+   if (allocated(error)) return
+
+   energy = 0.0_wp
+   gradient = 0.0_wp
+   sigma = 0.0_wp
+   cn = 0.0_wp
+   q = 0.0_wp
+   do part = 0, 1
+      call new_work_partition(error, partition, part, 2)
+      if (allocated(error)) return
+      call param%get_dispersion3(mol, trans, 6.0_wp, 0.0_wp, [1.0_wp], c6, dc6, dc6, &
+         & energy, cn, q, gradient, sigma, partition)
+   end do
+   call check(error, sum(energy), ref, thr=thr)
+   if (allocated(error)) return
+   call check(error, gradient(1, 2), -0.75_wp * ref, thr=thr)
+   if (allocated(error)) return
+   call check(error, sigma(1, 1), -9.0_wp * ref, thr=thr)
+end subroutine test_atm_images
 
 
 subroutine test_dftd4_gen(error, mol, d4, param, ref)
